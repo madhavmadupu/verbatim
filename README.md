@@ -1,0 +1,109 @@
+# Verbatim — prototype README
+
+**Verbatim — "Spoken. Verified. On record."** A voice-first audit and vendor
+operations agent for the Build with Google Gemini hackathon (Hack2skill),
+PS-02 Voice-Driven Agentic Workflow Automation.
+
+Built by Madhav Madupu. All vendors, invoices and contracts are **synthetic
+sample data** — no real PwC / Google Maps client data, vendor names or
+internal tools.
+
+## What it does (3 core voice flows)
+
+1. **Partial audit check** — "Verify invoice INV-4821 against contract CNT-104
+   and flag mismatches." The agent retrieves the invoice + contract + audit
+   procedure, compares every line against the rate card, detects duplicate
+   billing, and drafts findings with source citations.
+2. **Vendor follow-up** — "Chase the vendor on pending invoice INV-4821 and
+   draft the email." Checks the 14-day overdue rule from the payment policy
+   and drafts the reminder email.
+3. **Contracting step** — "Pull the payment terms from contract CNT-104 and
+   log the renewal date." Extracts Net 30 terms, renewal 15 Mar 2027 and the
+   29 Jan 2027 notice deadline, and drafts the renewal log entry.
+
+Every flow ends at a **human approval gate** (Approve / Edit / Reject) before
+anything that changes money or vendor status executes. Every tool call,
+transcript, citation and approval decision is written to the **audit trail**
+with a reference ID (exportable as CSV). The agent confirms completed work
+back by voice with the reference ID.
+
+## Run locally
+
+```bash
+cd verbatim
+npm install
+npm run build
+npm start        # http://localhost:3000
+# or: npm run dev
+```
+
+## Deploy
+
+Vercel (recommended — this is a plain Next.js app, no server needed beyond
+API routes):
+
+```bash
+cd verbatim
+vercel deploy --prod
+```
+
+Or deploy `verbatim/` from the Vercel dashboard by importing the repo.
+No environment variables are required for demo mode.
+
+## Engines — demo vs live Gemini
+
+The app ships with two engines behind one interface (`src/lib/gemini.ts`):
+
+| Engine | When | What it does |
+|---|---|---|
+| `demo-mock` | No `GEMINI_API_KEY` set (default) | Deterministic on-device engine. Intent classification by rules; rate comparison and duplicate detection computed from the documents; drafting from templates. The UI always labels it "Demo engine". |
+| `gemini-text` | `GEMINI_API_KEY` set | Real Google Gemini API (`gemini-2.5-flash`) for intent classification and drafting, with retrieved context injected. Retrieval, comparison and approval logic are unchanged. |
+
+Set the key in `.env.local` (see `.env.example`). The key stays server-side;
+the browser never sees it.
+
+**Gemini Live API** (`gemini-3.8-live`, native speech-to-speech) is implemented
+as a typed adapter in `src/lib/live.ts` — function declarations, session
+config, barge-in notes. It is **not** wired into the demo voice path: Live
+needs a server-side key and a persistent WebSocket session, which Vercel
+serverless cannot hold open. To enable it, deploy the backend on Cloud Run
+with `GEMINI_API_KEY` + `GEMINI_LIVE_ENABLED=true` and point the console at
+`/api/live`. The demo voice path uses the browser Web Speech API
+(SpeechRecognition, en-IN / hi-IN) for mic input and speechSynthesis for the
+spoken confirmation.
+
+## Architecture
+
+```
+Voice console (Next.js, src/app/page.tsx)
+  └─ mic (Web Speech API) / text input / example commands
+  └─ POST /api/agent  →  Orchestrator (src/lib/flows.ts)
+        ├─ Intent      →  src/lib/gemini.ts (Gemini text or demo rules)
+        ├─ Retrieval   →  src/lib/corpus.ts (TF-scored RAG over src/data/*.md)
+        ├─ Execution   →  rate comparison, duplicate detection, drafting
+        ├─ Approval    →  Approve / Edit / Reject (human gate)
+        └─ Audit trail →  src/lib/audit.ts (JSON file locally, memory on serverless)
+  └─ GET /api/audit (?format=csv)
+```
+
+Sample corpus (`src/data/`): `contract-cnt-104.md`, `invoice-inv-4821.md`
+(two planted mismatches: ₹7,500 rate over-billing + ₹1,100 duplicate),
+`invoice-inv-4819.md` (clean, paid), `policy-vendor-payments.md`,
+`policy-partial-audit.md`. All fictional.
+
+## Files
+
+- `verbatim/` — the Next.js app
+- `../METRICS.md` — measured metrics (honest numbers, method stated)
+- `../demo-video-script.md` — narration script for the demo video
+- `../SUBMISSION.md` — 6 Dec submission checklist
+- `../verbatim-demo.mp4` — recorded demo video (71 s)
+- `../record-demo.cjs` — Playwright script that records the demo video
+
+## Cost
+
+Prototype runs entirely on free tiers in demo mode (no API calls, no cloud
+spend). With a Gemini key, usage is a handful of `gemini-2.5-flash` calls per
+session — within the $100 GCP credits qualitatively. No prices are quoted:
+Gemini Enterprise / Live API per-minute pricing is unverified on official
+pages (see RESEARCH.md §3).

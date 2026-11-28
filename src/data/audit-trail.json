@@ -1,0 +1,362 @@
+{
+  "entries": [
+    {
+      "referenceId": "VRB-AUD-2026-1042",
+      "sessionId": "VRB-SES-101",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "audit-check",
+      "transcript": "Verify invoice INV-4821 against contract CNT-104 and flag mismatches",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Partial check of INV-4821 against CNT-104 found 2 mismatches totalling ₹8,600 in dispute. Correct payable amount: ₹1,51,998. The finding is drafted and waiting for your approval — nothing has been held or deducted yet.",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:38:09.175Z"
+    },
+    {
+      "referenceId": "VRB-AUD-2026-1042",
+      "sessionId": "VRB-SES-101",
+      "actor": "human",
+      "action": "approval_granted",
+      "flow": "audit-check",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Human approved the drafted finding for Partial audit check. Action: finding_logged_payment_hold.",
+      "decision": "approved",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:38:09.340Z"
+    },
+    {
+      "referenceId": "VRB-VND-2026-201",
+      "sessionId": "VRB-SES-102",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "vendor-followup",
+      "transcript": "Chase the vendor on pending invoice INV-4821 and draft the email",
+      "citations": [
+        "POL-VP-01 §2. Overdue invoices",
+        "INV-4821 §Header",
+        "POL-VP-01 §1. Payment terms",
+        "POL-VP-01 §3. Disputed invoices",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "INV-4821 is 25 days overdue (due 3 December 2026 (Net 30), ₹1,60,598). The 14-day follow-up rule applies, so I drafted a reminder to the vendor. It is not sent yet — approve it and I will mark it sent and log it.",
+      "timestamp": "2026-11-28T12:38:09.415Z"
+    },
+    {
+      "referenceId": "VRB-VND-2026-201",
+      "sessionId": "VRB-SES-102",
+      "actor": "human",
+      "action": "approval_rejected",
+      "flow": "vendor-followup",
+      "citations": [
+        "POL-VP-01 §2. Overdue invoices",
+        "INV-4821 §Header",
+        "POL-VP-01 §1. Payment terms",
+        "POL-VP-01 §3. Disputed invoices",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Human rejected the drafted email for Vendor follow-up. No money or status changed.",
+      "decision": "rejected",
+      "timestamp": "2026-11-28T12:38:09.500Z"
+    },
+    {
+      "referenceId": "VRB-CNT-2026-301",
+      "sessionId": "VRB-SES-103",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "contracting",
+      "transcript": "Pull the payment terms from contract CNT-104 and log the renewal date",
+      "citations": [
+        "CNT-104 §Header",
+        "POL-VP-01 §4. Renewals",
+        "CNT-104 §2. Payment terms",
+        "CNT-104 §4. Renewal",
+        "POL-VP-01 §1. Payment terms"
+      ],
+      "detail": "Contract CNT-104: payment terms are Net 30 days from receipt of a correct invoice. Renewal date is 15 March 2027, with the notice deadline on 29 January 2027. The log entry is drafted and waiting for your approval.",
+      "timestamp": "2026-11-28T12:38:09.536Z"
+    },
+    {
+      "referenceId": "VRB-CNT-2026-301",
+      "sessionId": "VRB-SES-103",
+      "actor": "human",
+      "action": "approval_granted",
+      "flow": "contracting",
+      "citations": [
+        "CNT-104 §Header",
+        "POL-VP-01 §4. Renewals",
+        "CNT-104 §2. Payment terms",
+        "CNT-104 §4. Renewal",
+        "POL-VP-01 §1. Payment terms"
+      ],
+      "detail": "Human edited and approved the drafted log for Contracting step. Action: renewal_logged. Edited text: Renewal logged; notice deadline 29 January 2027 added to calendar.",
+      "decision": "edited",
+      "timestamp": "2026-11-28T12:38:09.619Z"
+    },
+    {
+      "referenceId": "VRB-AUD-2026-1043",
+      "sessionId": "VRB-SES-106",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "audit-check",
+      "transcript": "Verify invoice INV-4821 against contract CNT-104 and flag mismatches",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Partial check of INV-4821 against CNT-104 found 2 mismatches totalling ₹8,600 in dispute. Correct payable amount: ₹1,51,998. The finding is drafted and waiting for your approval — nothing has been held or deducted yet.",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:38:16.408Z"
+    },
+    {
+      "referenceId": "VRB-AUD-2026-1044",
+      "sessionId": "VRB-SES-107",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "audit-check",
+      "transcript": "Verify invoice INV-4821 against contract CNT-104 and flag mismatches",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Partial check of INV-4821 against CNT-104 found 2 mismatches totalling ₹8,600 in dispute. Correct payable amount: ₹1,51,998. The finding is drafted and waiting for your approval — nothing has been held or deducted yet.",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:38:16.431Z"
+    },
+    {
+      "referenceId": "VRB-AUD-2026-1045",
+      "sessionId": "VRB-SES-108",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "audit-check",
+      "transcript": "Verify invoice INV-4821 against contract CNT-104 and flag mismatches",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Partial check of INV-4821 against CNT-104 found 2 mismatches totalling ₹8,600 in dispute. Correct payable amount: ₹1,51,998. The finding is drafted and waiting for your approval — nothing has been held or deducted yet.",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:38:16.455Z"
+    },
+    {
+      "referenceId": "VRB-AUD-2026-1046",
+      "sessionId": "VRB-SES-109",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "audit-check",
+      "transcript": "Verify invoice INV-4821 against contract CNT-104 and flag mismatches",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Partial check of INV-4821 against CNT-104 found 2 mismatches totalling ₹8,600 in dispute. Correct payable amount: ₹1,51,998. The finding is drafted and waiting for your approval — nothing has been held or deducted yet.",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:38:16.504Z"
+    },
+    {
+      "referenceId": "VRB-AUD-2026-1047",
+      "sessionId": "VRB-SES-110",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "audit-check",
+      "transcript": "Verify invoice INV-4821 against contract CNT-104 and flag mismatches",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Partial check of INV-4821 against CNT-104 found 2 mismatches totalling ₹8,600 in dispute. Correct payable amount: ₹1,51,998. The finding is drafted and waiting for your approval — nothing has been held or deducted yet.",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:38:16.526Z"
+    },
+    {
+      "referenceId": "VRB-AUD-2026-1048",
+      "sessionId": "VRB-SES-111",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "audit-check",
+      "transcript": "Verify invoice INV-4821 against contract CNT-104 and flag mismatches",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Partial check of INV-4821 against CNT-104 found 2 mismatches totalling ₹8,600 in dispute. Correct payable amount: ₹1,51,998. The finding is drafted and waiting for your approval — nothing has been held or deducted yet.",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:42:06.670Z"
+    },
+    {
+      "referenceId": "VRB-AUD-2026-1048",
+      "sessionId": "VRB-SES-111",
+      "actor": "human",
+      "action": "approval_granted",
+      "flow": "audit-check",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Human approved the drafted finding for Partial audit check. Action: finding_logged_payment_hold.",
+      "decision": "approved",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:42:12.989Z"
+    },
+    {
+      "referenceId": "VRB-VND-2026-202",
+      "sessionId": "VRB-SES-112",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "vendor-followup",
+      "transcript": "Chase the vendor on pending invoice INV-4821 and draft the email",
+      "citations": [
+        "POL-VP-01 §2. Overdue invoices",
+        "INV-4821 §Header",
+        "POL-VP-01 §1. Payment terms",
+        "POL-VP-01 §3. Disputed invoices",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "INV-4821 is 25 days overdue (due 3 December 2026 (Net 30), ₹1,60,598). The 14-day follow-up rule applies, so I drafted a reminder to the vendor. It is not sent yet — approve it and I will mark it sent and log it.",
+      "timestamp": "2026-11-28T12:42:16.170Z"
+    },
+    {
+      "referenceId": "VRB-CNT-2026-302",
+      "sessionId": "VRB-SES-113",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "contracting",
+      "transcript": "Pull the payment terms from contract CNT-104 and log the renewal date",
+      "citations": [
+        "CNT-104 §Header",
+        "POL-VP-01 §4. Renewals",
+        "CNT-104 §2. Payment terms",
+        "CNT-104 §4. Renewal",
+        "POL-VP-01 §1. Payment terms"
+      ],
+      "detail": "Contract CNT-104: payment terms are Net 30 days from receipt of a correct invoice. Renewal date is 15 March 2027, with the notice deadline on 29 January 2027. The log entry is drafted and waiting for your approval.",
+      "timestamp": "2026-11-28T12:42:21.023Z"
+    },
+    {
+      "referenceId": "VRB-AUD-2026-1049",
+      "sessionId": "VRB-SES-114",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "audit-check",
+      "transcript": "Verify invoice INV-4821 against contract CNT-104 and flag mismatches",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Partial check of INV-4821 against CNT-104 found 2 mismatches totalling ₹8,600 in dispute. Correct payable amount: ₹1,51,998. The finding is drafted and waiting for your approval — nothing has been held or deducted yet.",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:42:53.198Z"
+    },
+    {
+      "referenceId": "VRB-AUD-2026-1049",
+      "sessionId": "VRB-SES-114",
+      "actor": "human",
+      "action": "approval_granted",
+      "flow": "audit-check",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Human approved the drafted finding for Partial audit check. Action: finding_logged_payment_hold.",
+      "decision": "approved",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:43:08.296Z"
+    },
+    {
+      "referenceId": "VRB-VND-2026-203",
+      "sessionId": "VRB-SES-115",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "vendor-followup",
+      "transcript": "Chase the vendor on pending invoice INV-4821 and draft the email",
+      "citations": [
+        "POL-VP-01 §2. Overdue invoices",
+        "INV-4821 §Header",
+        "POL-VP-01 §1. Payment terms",
+        "POL-VP-01 §3. Disputed invoices",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "INV-4821 is 25 days overdue (due 3 December 2026 (Net 30), ₹1,60,598). The 14-day follow-up rule applies, so I drafted a reminder to the vendor. It is not sent yet — approve it and I will mark it sent and log it.",
+      "timestamp": "2026-11-28T12:43:14.273Z"
+    },
+    {
+      "referenceId": "VRB-CNT-2026-303",
+      "sessionId": "VRB-SES-116",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "contracting",
+      "transcript": "Pull the payment terms from contract CNT-104 and log the renewal date",
+      "citations": [
+        "CNT-104 §Header",
+        "POL-VP-01 §4. Renewals",
+        "CNT-104 §2. Payment terms",
+        "CNT-104 §4. Renewal",
+        "POL-VP-01 §1. Payment terms"
+      ],
+      "detail": "Contract CNT-104: payment terms are Net 30 days from receipt of a correct invoice. Renewal date is 15 March 2027, with the notice deadline on 29 January 2027. The log entry is drafted and waiting for your approval.",
+      "timestamp": "2026-11-28T12:43:22.184Z"
+    },
+    {
+      "referenceId": "VRB-AUD-2026-1050",
+      "sessionId": "VRB-SES-117",
+      "actor": "agent",
+      "action": "flow_executed_pending_approval",
+      "flow": "audit-check",
+      "transcript": "Verify invoice INV-4821 against contract CNT-104 and flag mismatches",
+      "citations": [
+        "POL-AUD-02 §2. Steps",
+        "CNT-104 §3. Partial audit checks",
+        "INV-4821 §Header",
+        "INV-4821 §Notes",
+        "CNT-104 §2. Payment terms"
+      ],
+      "detail": "Partial check of INV-4821 against CNT-104 found 2 mismatches totalling ₹8,600 in dispute. Correct payable amount: ₹1,51,998. The finding is drafted and waiting for your approval — nothing has been held or deducted yet.",
+      "amountInr": 8600,
+      "timestamp": "2026-11-28T12:45:01.866Z"
+    }
+  ],
+  "counters": {
+    "AUD": 1050,
+    "VND": 203,
+    "CNT": 303,
+    "SES": 117
+  }
+}
