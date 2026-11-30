@@ -385,7 +385,7 @@ async function probeModel(gemini: GoogleGenerativeAI, requested: string, generat
   } catch (e) {
     const status = (e as { status?: number }).status;
     const msg = e instanceof Error ? e.message : String(e);
-    return { requested, error: `${status ? `HTTP ${status}: ` : ""}${msg}`.slice(0, 160) };
+    return { requested, error: `${status ? `HTTP ${status}: ` : ""}${msg}`.slice(0, 500) };
   }
 }
 
