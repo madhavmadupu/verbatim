@@ -48,7 +48,7 @@ export const LIVE_FUNCTION_DECLARATIONS = [
   },
   {
     name: "draft_vendor_email",
-    description: "Draft a vendor follow-up email for a pending or overdue invoice. Draft only — sending needs human approval.",
+    description: "Draft a vendor follow-up email for a pending or overdue invoice. Draft only; nothing is sent, and logging needs human approval.",
     parameters: {
       type: "OBJECT",
       properties: {

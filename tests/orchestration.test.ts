@@ -30,7 +30,7 @@ describe("runFullCycle", () => {
     expect(vendorFindings[0].detail).toContain("25 days overdue");
 
     const contractingFindings = result.findings.filter(
-      (f) => f.title === "Payment terms extracted" || f.title === "Renewal date extracted"
+      (f) => f.title === "Payment terms on file for CNT-104" || f.title === "Renewal terms on file for CNT-104"
     );
     expect(contractingFindings).toHaveLength(2);
 
@@ -73,7 +73,7 @@ describe("runFullCycle", () => {
   it("draft body contains all three labelled sections", async () => {
     const result = await runFullCycle(TRANSCRIPT, "INV-4821", "CNT-104", "SES-T3", "VRB-FUL-2026-9003", Date.now());
     expect(result.draft.kind).toBe("finding");
-    expect(result.draft.subject).toBe("Full-cycle review — INV-4821 / CNT-104");
+    expect(result.draft.subject).toBe("Full-cycle review: INV-4821 / CNT-104");
     expect(result.draft.body).toContain("1. Audit findings");
     expect(result.draft.body).toContain("2. Vendor follow-up email (draft)");
     expect(result.draft.body).toContain("3. Renewal log (draft)");

@@ -167,7 +167,7 @@ describe("labelFor", () => {
     const { labelFor } = await load();
     expect(labelFor("gemini-text")).toBe("Gemini (gemini-3.8-flash)");
     expect(labelFor("gemini-text", undefined, "gemini-3.5-flash-lite")).toBe("Gemini (gemini-3.5-flash-lite)");
-    expect(labelFor("demo-mock", "timed out")).toBe("Demo engine — Gemini unavailable, on-device fallback");
+    expect(labelFor("demo-mock", "timed out")).toBe("Demo engine, Gemini unavailable, on-device fallback");
   });
 });
 
@@ -192,7 +192,7 @@ describe("model pins and 404 handling", () => {
     const { runFlow } = await import("../src/lib/flows");
     const r = await runFlow(TRANSCRIPT);
     expect(r.engine).toBe("demo-mock");
-    expect(r.engineLabel).toBe("Demo engine — Gemini unavailable, on-device fallback");
+    expect(r.engineLabel).toBe("Demo engine, Gemini unavailable, on-device fallback");
     expect(r.engineLabel).not.toMatch(/^Gemini \(/);
     expect(gen).toHaveBeenCalledTimes(2); // classify + draft, no retry on 404
   });
@@ -203,7 +203,7 @@ describe("model pins and 404 handling", () => {
     const { runFlow } = await import("../src/lib/flows");
     const r = await runFlow("hello there");
     expect(r.flow).toBe("unknown");
-    expect(r.engineLabel).toBe("Demo engine — Gemini unavailable, on-device fallback");
+    expect(r.engineLabel).toBe("Demo engine, Gemini unavailable, on-device fallback");
   });
 });
 
@@ -232,14 +232,14 @@ describe("liveProbe", () => {
     const { liveProbe } = await load();
     const a = await liveProbe();
     expect(a.ok).toBe(false);
-    expect(a.label).toBe("Demo engine — Gemini unavailable, on-device fallback");
+    expect(a.label).toBe("Demo engine, Gemini unavailable, on-device fallback");
     expect(a.models[0].error).toContain("HTTP 404");
   });
 
   it("is demo without a key", async () => {
     delete process.env.GEMINI_API_KEY;
     const { liveProbe } = await load();
-    expect((await liveProbe()).label).toBe("Demo engine — set GEMINI_API_KEY for live Gemini");
+    expect((await liveProbe()).label).toBe("Demo engine, set GEMINI_API_KEY for live Gemini");
     expect(gen).not.toHaveBeenCalled();
   });
 });

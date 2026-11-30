@@ -24,14 +24,14 @@ describe("rate comparison — all five rate-card services", () => {
   it("(i) security night shift over-billed: 1600 vs 1400 x 30 days = one 6000 finding", () => {
     const f = audit(synthInvoice([["Security guard, night shift — synthetic month", "30 days", 1600, 48000]]));
     expect(f).toHaveLength(1);
-    expect(f[0].title).toBe("Rate mismatch — security guard (night shift)");
+    expect(f[0].title).toBe("Rate mismatch on security guard (night shift)");
     expect(f[0].amountInr).toBe(6000);
   });
 
   it("(ii) pest control over-billed monthly: 5500 vs 4500 x 1 month = 1000", () => {
     const f = audit(synthInvoice([["Pest control — synthetic month", "1 month", 5500, 5500]]));
     expect(f).toHaveLength(1);
-    expect(f[0].title).toBe("Rate mismatch — pest control (monthly)");
+    expect(f[0].title).toBe("Rate mismatch on pest control (monthly)");
     expect(f[0].amountInr).toBe(1000);
   });
 
@@ -75,7 +75,7 @@ describe("seed invoices", () => {
     const f = computeAuditFindings(getDoc("INV-4821").text, contract, "INV-4821", "CNT-104", citations);
     expect(f.map((x) => x.amountInr).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([1100, 7500]);
     expect(f.reduce((s, x) => s + (x.amountInr ?? 0), 0)).toBe(8600);
-    expect(f.map((x) => x.title)).toContain("Rate mismatch — daily cleaning services");
+    expect(f.map((x) => x.title)).toContain("Rate mismatch on daily cleaning services");
   });
 });
 

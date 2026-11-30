@@ -27,7 +27,7 @@ export const DRAFT_MODEL = "gemini-3.8-flash";
 export function engineLabel(model: string = DRAFT_MODEL): string {
   return activeEngine() === "gemini-text"
     ? `Gemini (${model})`
-    : "Demo engine — set GEMINI_API_KEY for live Gemini";
+    : "Demo engine, set GEMINI_API_KEY for live Gemini";
 }
 
 let client: GoogleGenerativeAI | null = null;
@@ -62,8 +62,8 @@ const VALID_FLOWS: IntentResult["flow"][] = ["audit-check", "vendor-followup", "
 export function labelFor(engine: Engine, fallbackReason?: string, model: string = DRAFT_MODEL): string {
   if (engine === "gemini-text") return `Gemini (${model})`;
   return fallbackReason
-    ? "Demo engine — Gemini unavailable, on-device fallback"
-    : "Demo engine — set GEMINI_API_KEY for live Gemini";
+    ? "Demo engine, Gemini unavailable, on-device fallback"
+    : "Demo engine, set GEMINI_API_KEY for live Gemini";
 }
 
 /** One Gemini text call bounded by a hard deadline (abort signal + race), with

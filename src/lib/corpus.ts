@@ -112,6 +112,21 @@ export function retrieve(query: string, docIds: string[], topK = 4): Citation[] 
     }));
 }
 
+/** Citation pinned to a named section (exact "## " heading text) of a doc.
+ *  The excerpt is the line containing `needle` when given, else the section start.
+ *  Returns undefined if the section does not exist, so callers can fall back. */
+export function cite(docId: string, section: string, needle?: string): Citation | undefined {
+  const chunk = chunkDoc(docId).find((c) => c.section === section);
+  if (!chunk) return undefined;
+  const line = needle ? chunk.text.split("\n").find((l) => l.includes(needle)) : undefined;
+  return {
+    docId,
+    docTitle: chunk.docTitle,
+    section,
+    excerpt: (line ?? chunk.text).replace(/^[-*]\s*/, "").replace(/\n+/g, " ").slice(0, 220),
+  };
+}
+
 /** Parse a markdown rate-card table into { service -> rate }. */
 export function parseRateCard(contractText: string): Map<string, number> {
   const rates = new Map<string, number>();

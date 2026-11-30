@@ -11,6 +11,7 @@ interface AgentResult {
   draft: { kind: string; subject?: string; body: string };
   citations: Citation[]; requiresApproval: boolean; approvalNote: string;
   latencyMs: number; engine: string; engineLabel: string; voiceConfirmation: string;
+  assumedIds?: string[];
 }
 interface AuditEntry {
   referenceId: string; timestamp: string; sessionId: string; actor: string;
@@ -45,6 +46,8 @@ export default function Home() {
   const [spoken, setSpoken] = useState(false);
   const recogRef = useRef<any>(null);
   const resultHeadingRef = useRef<HTMLHeadingElement>(null);
+
+  const badge = result?.engineLabel ?? engine; // engine that answered the last result, probe label until then
 
   useEffect(() => {
     if (result) resultHeadingRef.current?.focus();
@@ -86,7 +89,7 @@ export default function Home() {
         body: JSON.stringify({ transcript: text }),
       });
       const j = await r.json().catch(() => null);
-      if (!j) throw new Error("The agent could not be reached — please try again.");
+      if (!j) throw new Error("The agent could not be reached. Please try again.");
       if (!r.ok) throw new Error(j.error || "Agent failed");
       setResult(j);
       setEditedText(j.draft?.body ?? "");
@@ -142,7 +145,7 @@ export default function Home() {
       });
       const j = await r.json().catch(() => null);
       if (!r.ok || !j?.ok) {
-        setError(j?.error || j?.reason || "Approval failed — please try again.");
+        setError(j?.error || j?.reason || "Approval failed. Please try again.");
         return;
       }
       setConfirmation(j.confirmation || "");
@@ -151,7 +154,7 @@ export default function Home() {
       if (decision !== "rejected") setApprovedRef(result.referenceId);
       loadAudit();
     } catch {
-      setError("Approval failed — please try again.");
+      setError("Approval failed. Please try again.");
     } finally {
       setBusy(false);
     }
@@ -170,14 +173,14 @@ export default function Home() {
       if (j.ok) {
         const reversals = j.reversals ?? (j.reversal ? [j.reversal] : []);
         const refs = reversals.map((x: any) => x.referenceId).join(", ");
-        setUndoMsg(`Undone — reversal${reversals.length === 1 ? "" : "s"} ${refs} posted. The original entr${reversals.length === 1 ? "y is" : "ies are"} kept in the ledger, marked reversed; nothing was silently deleted.`);
+        setUndoMsg(`Undone. Reversal${reversals.length === 1 ? "" : "s"} ${refs} posted. The original entr${reversals.length === 1 ? "y is" : "ies are"} kept in the ledger, marked reversed; nothing was silently deleted.`);
         setApprovedRef("");
       } else {
         setUndoMsg(j.reason || "Undo failed.");
       }
       loadAudit();
     } catch {
-      setUndoMsg("Undo failed — could not reach the ledger.");
+      setUndoMsg("Undo failed: could not reach the ledger.");
     } finally {
       setBusy(false);
     }
@@ -188,14 +191,14 @@ export default function Home() {
       <header>
         <div>
           <div className="logo">VERBATIM<span>.</span></div>
-          <div className="tagline">Spoken. Verified. On record. — voice-first audit &amp; vendor operations</div>
+          <div className="tagline">Spoken. Verified. On record. Voice-first audit &amp; vendor operations</div>
         </div>
-        <span className={`badge ${engine.startsWith("Gemini") ? "live" : ""}`}>{engine}</span>
+        <span className={`badge ${badge.startsWith("Gemini") ? "live" : ""}`}>{badge}</span>
       </header>
 
       <div className="notice">
         Demo build for the Build with Google Gemini hackathon (PS-02). All vendors, invoices and contracts are
-        <b> synthetic sample data</b> — no real PwC / Google Maps client data. Nothing that changes money or vendor
+        <b> synthetic sample data</b>, with no real PwC / Google Maps client data. Nothing that changes money or vendor
         status executes before a human approves it.
       </div>
 
@@ -251,6 +254,7 @@ export default function Home() {
               <span>Session {result.sessionId}</span>
               <span>{result.latencyMs} ms</span>
               <span>{result.engineLabel}</span>
+              {result.assumedIds?.map((id) => <span key={id}>Assumed {id}, no ID heard</span>)}
               <span>{result.citations.length} citation{result.citations.length === 1 ? "" : "s"}</span>
             </div>
             <h3>Agent plan</h3>
@@ -266,7 +270,7 @@ export default function Home() {
                   <div className="finding" key={i}>
                     <b>{f.title}</b>{f.amountInr != null && <span className="amt">{inr(f.amountInr)}</span>}
                     <div style={{ marginTop: 4 }}>{f.detail}</div>
-                    <div className="cite">Source: <code>{f.citation.docId}</code> — {f.citation.docTitle}, §{f.citation.section}</div>
+                    <div className="cite">Source: <code>{f.citation.docId}</code>, {f.citation.docTitle}, §{f.citation.section}</div>
                   </div>
                 ))}
               </>
@@ -276,7 +280,7 @@ export default function Home() {
                 <h3>Grounded in</h3>
                 {result.citations.map((c, i) => (
                   <div className="cite" key={i}>
-                    <code>{c.docId}</code> {c.docTitle} — §{c.section}: “{c.excerpt}”
+                    <code>{c.docId}</code> {c.docTitle}, §{c.section}: “{c.excerpt}”
                   </div>
                 ))}
               </>
@@ -310,7 +314,7 @@ export default function Home() {
               {approvedRef && (
                 <div className="row">
                   <button className="btn" disabled={busy} onClick={undoApproved}>↩ Undo this ledger entry</button>
-                  <span className="sub">Undo posts a reversal — the original stays on record.</span>
+                  <span className="sub">Undo posts a reversal. The original stays on record.</span>
                 </div>
               )}
               {undoMsg && <div className="more">{undoMsg}</div>}
@@ -322,14 +326,14 @@ export default function Home() {
       <div className="panel">
         <h2>Audit trail</h2>
         <p className="sub" style={{ marginBottom: 14 }}>
-          Every tool call, transcript, citation and approval decision — replayable by reference ID.
+          Every tool call and approval decision is logged under a reference ID.
         </p>
         <div className="row start" style={{ marginBottom: 12 }}>
           <button className="btn" onClick={loadAudit}>↻ Refresh</button>
           <a className="btn" href="/api/audit?format=csv" download>⬇ Export CSV</a>
         </div>
         {audit.length === 0 ? (
-          <p className="sub">No entries yet — run a voice instruction above.</p>
+          <p className="sub">No entries yet. Run an instruction above.</p>
         ) : (
           <div className="tablewrap">
             <table>
@@ -351,9 +355,9 @@ export default function Home() {
       </div>
 
       <div className="foot">
-        Verbatim — built for Build with Google Gemini (Hack2skill), PS-02 Voice-Driven Agentic Workflow Automation.
-        Built by Madhav Madupu. Sample data only. A Gemini Live adapter (gemini-3.8-live) exists in src/lib/live.ts as typed declarations only
-        and is not wired in. Demo voice uses the browser Web Speech API + the Gemini text adapter
+        Verbatim, built for Build with Google Gemini (Hack2skill), PS-02 Voice-Driven Agentic Workflow Automation.
+        Built by Madhav Madupu. Sample data only. A Gemini Live adapter (gemini-3.8-live) is coded in src/lib/live.ts but not wired:
+        declarations only, no WebSocket, no /api/live route. Demo voice uses the browser Web Speech API + the Gemini text adapter
         (gemini-3.5-flash-lite to classify, gemini-3.8-flash to draft) when GEMINI_API_KEY is set, otherwise a transparent on-device demo engine.
       </div>
     </div>

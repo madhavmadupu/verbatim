@@ -37,7 +37,7 @@ describe("full-cycle wiring", () => {
     const res = executeApproval(r.referenceId, "approved");
     expect(res.ok).toBe(true);
     expect(res.confirmation).toContain("payment hold");
-    expect(res.confirmation).toContain("vendor email sent");
+    expect(res.confirmation).toContain("vendor follow-up draft logged");
     expect(res.confirmation).toContain("renewal logged");
 
     const posted = listLedger().filter(

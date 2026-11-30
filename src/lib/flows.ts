@@ -1,4 +1,4 @@
-// Verbatim — the three core voice flows.
+// Verbatim: the four voice flows.
 // Orchestrator pattern (mirrors the ADK design in the deck):
 //   Orchestrator -> Retrieval (RAG over the sample corpus)
 //               -> Execution (compare / draft / extract — typed tools)
@@ -11,6 +11,7 @@ import {
   parseRateCard,
   parseInvoiceLines,
   parseInvoiceMeta,
+  cite,
   Citation,
 } from "./corpus";
 import { classifyIntent, draftWithGemini, labelFor, CLASSIFY_MODEL, Engine, IntentResult } from "./gemini";
@@ -52,6 +53,10 @@ export interface AgentResult {
   voiceConfirmation: string;
   invoiceId?: string;
   contractId?: string;
+  /** IDs the user did not say that were defaulted, e.g. "INV-4821". */
+  assumedIds?: string[];
+  /** Vendor follow-up threshold met (full-cycle only); false skips the email action. */
+  followupTriggered?: boolean;
 }
 
 // Pending approvals live in memory, keyed by referenceId.
@@ -202,6 +207,11 @@ export async function runFlow(transcript: string): Promise<AgentResult> {
 
   result.invoiceId = invoiceId;
   result.contractId = contractId;
+  const assumed = [
+    flow !== "contracting" && !intent.invoiceId ? invoiceId : "",
+    flow === "contracting" && !intent.contractId ? contractId : "",
+  ].filter(Boolean);
+  if (assumed.length) result.assumedIds = assumed;
   if (!(flow === "full-cycle" && !result.requiresApproval)) pending.set(referenceId, result);
   // runFullCycle already logs its own flow_executed_pending_approval entry
   // (plus one entry per tool call); logging it again here would double it.
@@ -258,7 +268,9 @@ export function computeAuditFindings(
 
   // Rate comparison — computed from the documents, not canned.
   const units = parseRateUnits(contractText);
-  const contractCitation = citations.find((c) => c.docId === contractId) ?? citations[0];
+  // Pinned to the section the finding is about (F1), not whichever chunk ranked first.
+  const rateCardCitation = cite(contractId, "1. Services and rate card") ?? citations.find((c) => c.docId === contractId) ?? citations[0];
+  const duplicateCitation = cite(contractId, "2. Payment terms", "Duplicate billing") ?? citations.find((c) => c.docId === contractId) ?? citations[0];
   for (const line of lines) {
     // Best match = the service with the most distinctive keywords, all present in the line.
     let best: { service: string; rate: number; kw: number } | undefined;
@@ -275,12 +287,12 @@ export function computeAuditFindings(
     const aligned = q && unit && q[2].toLowerCase() === unit;
     const amount = aligned ? (line.rate - best.rate) * parseFloat(q[1]) : line.amount;
     findings.push({
-      title: `Rate mismatch — ${best.service}`,
+      title: `Rate mismatch on ${best.service}`,
       detail: aligned
         ? `Billed at ${inr(line.rate)}/${unit} against the contracted ${inr(best.rate)}/${unit} in ${contractId} §1. Over-billing of ${inr(amount)} over ${q[1]} ${unit}${parseFloat(q[1]) === 1 ? "" : "s"}.`
         : `Line ${line.n} is billed at ${inr(line.rate)} (qty ${line.qty}) against the contracted ${inr(best.rate)}${unit ? `/${unit}` : ""} in ${contractId} §1. The billing unit or quantity could not be aligned with the contracted unit, so the full line amount ${inr(amount)} is flagged as the disputed figure.`,
       amountInr: amount,
-      citation: contractCitation,
+      citation: rateCardCitation,
     });
   }
 
@@ -297,10 +309,10 @@ export function computeAuditFindings(
     );
     if (covering) {
       findings.push({
-        title: "Duplicate billing — security day shift",
+        title: "Duplicate billing on security day shift",
         detail: `Line ${line.n} bills the day-shift security service for ${dateMatch[1]} at ${inr(line.amount)}, but the same service and date are already covered in line ${covering.n}. Not payable under ${contractId} clause 2.`,
         amountInr: line.amount,
-        citation: citations.find((c) => c.docId === invoiceId) ?? citations[0],
+        citation: duplicateCitation,
       });
     }
   }
@@ -338,7 +350,7 @@ async function runAuditCheck(
   const payable = invoiceTotal - totalDisputed;
 
   const fallbackDraft =
-    `AUDIT FINDING — ${invoiceId} vs ${contractId} (${referenceId})\n` +
+    `AUDIT FINDING: ${invoiceId} vs ${contractId} (${referenceId})\n` +
     findings.map((f, i) => `${i + 1}. ${f.title}: ${f.detail}`).join("\n") +
     `\nTotal amount in dispute: ${inr(totalDisputed)}. Invoice total ${inr(invoiceTotal)}; correct payable amount if findings are upheld: ${inr(payable)}. ` +
     `Recommendation: place ${invoiceId} on payment hold for ${inr(totalDisputed)} pending vendor confirmation. No payment action taken until a human approves this finding.`;
@@ -351,7 +363,7 @@ async function runAuditCheck(
 
   const summary =
     findings.length > 0
-      ? `Partial check of ${invoiceId} against ${contractId} found ${findings.length} mismatch${findings.length > 1 ? "es" : ""} totalling ${inr(totalDisputed)} in dispute. Correct payable amount: ${inr(payable)}. The finding is drafted and waiting for your approval — nothing has been held or deducted yet.`
+      ? `Partial check of ${invoiceId} against ${contractId} found ${findings.length} mismatch${findings.length > 1 ? "es" : ""} totalling ${inr(totalDisputed)} in dispute. Correct payable amount: ${inr(payable)}. The finding is drafted and waiting for your approval. Nothing has been held or deducted yet.`
       : `Partial check of ${invoiceId} against ${contractId} found no mismatches. All lines match the contracted rate card.`;
 
   return {
@@ -363,7 +375,7 @@ async function runAuditCheck(
     plan,
     summary,
     findings,
-    draft: { kind: "finding", subject: `Audit finding — ${invoiceId} vs ${contractId}`, body: drafted.text },
+    draft: { kind: "finding", subject: `Audit finding: ${invoiceId} vs ${contractId}`, body: drafted.text },
     citations,
     requiresApproval: findings.length > 0,
     approvalNote: "Approving logs this finding to the audit trail and places the disputed amount on payment hold. Rejecting discards it.",
@@ -406,9 +418,9 @@ export async function buildVendorFollowupDraft(
     5
   );
 
-  const status = meta["Status"] ?? "Pending — unpaid";
-  const dueDate = meta["Due date"] ?? "—";
-  const total = meta["Invoice total"] ?? "—";
+  const status = (meta["Status"] ?? "Pending, unpaid").replace(/\*/g, "").replace(/\s*—\s*/g, ", ");
+  const dueDate = meta["Due date"] ?? "not stated";
+  const total = meta["Invoice total"] ?? "not stated";
   const overdueDays = parseInt((meta["Days overdue"] ?? "0").match(/^\d+/)?.[0] ?? "0", 10);
   const trigger = overdueDays > 14;
 
@@ -424,19 +436,19 @@ export async function buildVendorFollowupDraft(
 
   const findings: Finding[] = [
     {
-      title: trigger ? "Follow-up triggered — invoice over 14 days overdue" : "Invoice not yet at follow-up threshold",
-      detail: `${invoiceId} is ${status.toLowerCase()}; due ${dueDate}; ${overdueDays} days overdue. Policy POL-VP-01 §2 requires a written vendor reminder once an invoice is more than 14 days overdue.`,
-      citation: citations.find((c) => c.docId === "POL-VP-01") ?? citations[0],
+      title: trigger ? "Follow-up triggered: invoice over 14 days overdue" : "No follow-up needed: invoice not over 14 days overdue",
+      detail: `${invoiceId} is ${status.toLowerCase()}; due ${dueDate}; ${overdueDays} days overdue. Policy POL-VP-01 §2 calls for a written vendor reminder once an invoice is more than 14 days overdue.`,
+      citation: cite("POL-VP-01", "2. Overdue invoices", "more than 14 days") ?? citations.find((c) => c.docId === "POL-VP-01") ?? citations[0],
     },
   ];
 
   const fallbackDraft =
-    `Subject: Follow-up on pending invoice ${invoiceId} — ${total} due ${dueDate}\n\n` +
+    `Subject: Follow-up on pending invoice ${invoiceId}, ${total} due ${dueDate}\n\n` +
     `Hello Acme Facility Services billing team,\n\n` +
     `This is a reminder that invoice ${invoiceId} (${total}, due ${dueDate}) is ${overdueDays} days overdue. ` +
     `Please confirm the payment status or share an expected payment date.\n\n` +
     `Note: a partial audit check has flagged ${inr(disputed)} in dispute on this invoice (rate mismatch and duplicate billing); the undisputed balance remains payable per contract ${contractId}.\n\n` +
-    `Regards,\nOperations — Northwind Retail (via Verbatim, reference ${referenceId})`;
+    `Regards,\nOperations, Northwind Retail (via Verbatim, reference ${referenceId})`;
 
   const drafted = await draftWithGemini(
     "email",
@@ -446,7 +458,7 @@ export async function buildVendorFollowupDraft(
 
   return {
     findings,
-    draft: { kind: "email", subject: `Follow-up on pending invoice ${invoiceId} — ${total} due ${dueDate}`, body: drafted.text },
+    draft: { kind: "email", subject: `Follow-up on pending invoice ${invoiceId}, ${total} due ${dueDate}`, body: drafted.text },
     citations,
     overdueDays,
     dueDate,
@@ -483,16 +495,20 @@ async function runVendorFollowup(
     flowLabel: FLOW_LABELS["vendor-followup"],
     transcript,
     plan,
-    summary: `${invoiceId} is ${data.overdueDays} days overdue (due ${data.dueDate}, ${data.total}). The 14-day follow-up rule applies, so I drafted a reminder to the vendor. It is not sent yet — approve it and I will mark it sent and log it.`,
+    summary: data.trigger
+      ? `${invoiceId} is ${data.overdueDays} days overdue (due ${data.dueDate}, ${data.total}). The 14-day follow-up rule applies, so I drafted a reminder to the vendor. Nothing is emailed: approve the draft and I will log it as the follow-up.`
+      : `${invoiceId} is ${data.overdueDays} days overdue (due ${data.dueDate}, ${data.total}), which is not over the 14-day follow-up threshold. No follow-up is needed, so nothing is waiting for approval. The draft below is for reference only.`,
     findings: data.findings,
     draft: data.draft,
     citations: data.citations,
-    requiresApproval: true,
-    approvalNote: "Approving marks this email as sent (demo: drafted and logged, not actually emailed) and logs the follow-up to the audit trail.",
+    requiresApproval: data.trigger,
+    approvalNote: data.trigger ? "Approving logs this drafted email as the vendor follow-up in the ledger and audit trail. Demo: nothing is actually emailed." : "",
     latencyMs: Date.now() - started,
     engine: data.engine,
     engineLabel: labelFor(data.engine, data.fallbackReason),
-    voiceConfirmation: `Vendor follow-up drafted for invoice ${invoiceId}, ${data.overdueDays} days overdue. Reference ${referenceId}. Awaiting your approval to send.`,
+    voiceConfirmation: data.trigger
+      ? `Vendor follow-up drafted for invoice ${invoiceId}, ${data.overdueDays} days overdue. Reference ${referenceId}. Awaiting your approval to log it.`
+      : `Invoice ${invoiceId} is ${data.overdueDays} days overdue, not over the follow-up threshold. No follow-up needed. Reference ${referenceId}.`,
   };
 }
 
@@ -509,7 +525,7 @@ export interface ContractingData {
   fallbackReason?: string;
 }
 
-/** Build the contracting step (extracted terms + drafted renewal log) —
+/** Build the contracting step (terms on file + drafted renewal log),
  *  shared by the contracting flow and the orchestrated full-cycle flow. */
 export async function buildContractingDraft(
   contractId: string,
@@ -528,19 +544,19 @@ export async function buildContractingDraft(
 
   const findings: Finding[] = [
     {
-      title: "Payment terms extracted",
+      title: `Payment terms on file for ${contractId}`,
       detail: `Contract ${contractId} §2: ${terms}. Invoices must quote the contract ID and purchase order.`,
-      citation: citations.find((c) => c.docId === contractId) ?? citations[0],
+      citation: cite(contractId, "2. Payment terms", "Payment terms") ?? citations.find((c) => c.docId === contractId) ?? citations[0],
     },
     {
-      title: "Renewal date extracted",
-      detail: `Contract ${contractId} §4: renewal date ${renewal}; auto-renews for 12 months unless notice is given at least 45 days before — notice deadline ${notice}.`,
-      citation: citations.find((c) => c.docId === contractId) ?? citations[0],
+      title: `Renewal terms on file for ${contractId}`,
+      detail: `Contract ${contractId} §4: renewal date ${renewal}; auto-renews for 12 months unless notice is given at least 45 days before, notice deadline ${notice}.`,
+      citation: cite(contractId, "4. Renewal", "Renewal date") ?? citations.find((c) => c.docId === contractId) ?? citations[0],
     },
   ];
 
   const fallbackDraft =
-    `RENEWAL LOG — ${contractId} (${referenceId})\n` +
+    `RENEWAL LOG: ${contractId} (${referenceId})\n` +
     `Vendor: Acme Facility Services Pvt. Ltd. Payment terms: ${terms}. ` +
     `Renewal date: ${renewal}. Notice deadline: ${notice} (45 days prior). ` +
     `Auto-renews for 12 months unless written notice is given. Logged to the contract tracker.`;
@@ -553,7 +569,7 @@ export async function buildContractingDraft(
 
   return {
     findings,
-    draft: { kind: "log", subject: `Renewal log — ${contractId}`, body: drafted.text },
+    draft: { kind: "log", subject: `Renewal log: ${contractId}`, body: drafted.text },
     citations,
     terms,
     renewal,
@@ -573,7 +589,7 @@ async function runContracting(
   const plan: PlanStep[] = [
     { label: "Understand instruction", status: "done", detail: `Contract ${contractId}` },
     { label: "Retrieve contract and renewal rules", status: "done" },
-    { label: "Extract payment terms and renewal date", status: "done" },
+    { label: "Look up payment terms and renewal date on file", status: "done" },
     { label: "Draft renewal log entry", status: "done" },
   ];
 
@@ -645,7 +661,7 @@ export function executeApproval(
       const invoiceId = result.invoiceId ?? result.transcript.match(/INV[-\s]?\d{4}/i)?.[0]?.toUpperCase().replace(/\s/, "-") ?? "INV-4821";
       const contractId = result.contractId ?? result.transcript.match(/CNT[-\s]?\d{3}/i)?.[0]?.toUpperCase().replace(/\s/, "-") ?? "CNT-104";
       postEntry(`hold:${referenceId}`, { referenceId, type: "payment_hold", amountInr: disputed || undefined, invoiceId, contractId });
-      postEntry(`email:${referenceId}`, { referenceId, type: "vendor_email_sent", invoiceId, contractId });
+      if (result.followupTriggered !== false) postEntry(`email:${referenceId}`, { referenceId, type: "vendor_email_sent", invoiceId, contractId });
       postEntry(`renewal:${referenceId}`, { referenceId, type: "renewal_log", contractId });
     }
     return { ok: true, referenceId, decision, confirmation: fc.confirmation, auditReference: referenceId };
@@ -699,7 +715,7 @@ export function executeApproval(
         : result.flow === "audit-check"
           ? `Approved. Finding logged and ${result.findings.reduce((s, f) => s + (f.amountInr ?? 0), 0).toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 })} placed on payment hold for invoice ${result.invoiceId ?? result.transcript.match(/INV[-\s]?\d{4}/i)?.[0] ?? "INV-4821"}. Reference ${referenceId}.`
           : result.flow === "vendor-followup"
-            ? `Approved. Vendor follow-up email marked sent and logged. Reference ${referenceId}.`
+            ? `Approved. Vendor follow-up draft logged (demo: nothing was emailed). Reference ${referenceId}.`
             : `Approved. Renewal entry logged to the contract tracker. Reference ${referenceId}.`;
 
   return { ok: true, referenceId, decision, confirmation, auditReference: referenceId };

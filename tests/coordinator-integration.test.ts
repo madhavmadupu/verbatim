@@ -20,10 +20,10 @@ describe("labelFor", () => {
     expect(labelFor("gemini-text")).toBe("Gemini (gemini-3.8-flash)");
   });
   it("demo-mock with a reason says Gemini was unavailable", () => {
-    expect(labelFor("demo-mock", "timed out")).toBe("Demo engine — Gemini unavailable, on-device fallback");
+    expect(labelFor("demo-mock", "timed out")).toBe("Demo engine, Gemini unavailable, on-device fallback");
   });
   it("demo-mock without a reason says to set GEMINI_API_KEY", () => {
-    expect(labelFor("demo-mock")).toBe("Demo engine — set GEMINI_API_KEY for live Gemini");
+    expect(labelFor("demo-mock")).toBe("Demo engine, set GEMINI_API_KEY for live Gemini");
   });
 });
 

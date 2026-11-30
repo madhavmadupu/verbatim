@@ -5,7 +5,7 @@ import { liveProbe } from "../../../lib/gemini";
 export async function GET() {
   const probe = await liveProbe();
   return NextResponse.json({
-    product: "Verbatim — Spoken. Verified. On record.",
+    product: "Verbatim: Spoken. Verified. On record.",
     engine: probe.label,
     probe,
     liveModel: "gemini-3.8-live (typed adapter only, not wired in: no WebSocket, no /api/live route)",

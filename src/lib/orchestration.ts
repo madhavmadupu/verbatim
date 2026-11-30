@@ -1,4 +1,4 @@
-// Verbatim — orchestrated full-cycle flow (workstream 3).
+// Verbatim: orchestrated full-cycle flow (workstream 3).
 // One spoken command chains the three core tools in a single flow:
 //   (1) audit check on the invoice vs the contract (rate comparison +
 //       duplicate detection), (2) vendor follow-up email draft,
@@ -176,7 +176,7 @@ export async function runFullCycle(
       referenceId,
       sessionId,
       flow: FULL_CYCLE_FLOW,
-      flowLabel: `Full-cycle review — incomplete (${failedSteps.join(", ")} failed)`,
+      flowLabel: `Full-cycle review, incomplete (${failedSteps.join(", ")} failed)`,
       transcript,
       plan: [
         plan[0],
@@ -220,16 +220,18 @@ export async function runFullCycle(
   }
 
   const body =
-    `FULL-CYCLE REVIEW — ${invoiceId} / ${contractId} (${referenceId})\n\n` +
+    `FULL-CYCLE REVIEW: ${invoiceId} / ${contractId} (${referenceId})\n\n` +
     `1. Audit findings\n` +
     auditFindings.map((f, i) => `${i + 1}. ${f.title}: ${f.detail}`).join("\n") +
     `\nTotal amount in dispute: ${inr(disputed)}. Invoice total ${inr(invoiceTotal)}; correct payable amount if findings are upheld: ${inr(payable)}. ` +
     `Recommendation: place ${invoiceId} on payment hold for ${inr(disputed)} pending vendor confirmation.\n\n` +
     `2. Vendor follow-up email (draft)\n` +
-    `Subject: ${vendorData.draft.subject}\n\n${vendorData.draft.body}\n\n` +
+    (vendorData.trigger
+      ? `Subject: ${vendorData.draft.subject}\n\n${vendorData.draft.body}\n\n`
+      : `Not needed: ${invoiceId} is ${vendorData.overdueDays} days overdue, not over the 14-day follow-up threshold.\n\n`) +
     `3. Renewal log (draft)\n` +
     `${contractingData.draft.body}\n\n` +
-    `Nothing in this chain has executed yet. One human approval executes the payment hold, the vendor email and the renewal log together; rejecting executes nothing.`;
+    `Nothing in this chain has executed yet. One human approval executes the payment hold, the vendor follow-up log${vendorData.trigger ? "" : " (skipped here, not overdue)"} and the renewal log together; rejecting executes nothing. Demo: no email is actually sent.`;
 
   const rateFinding = auditFindings.find((f) => f.title.startsWith("Rate mismatch"));
   const duplicateFinding = auditFindings.find((f) => f.title.startsWith("Duplicate billing"));
@@ -237,9 +239,11 @@ export async function runFullCycle(
   const summary =
     `Full-cycle review of ${invoiceId} against ${contractId} found ${inr(disputed)} in dispute ` +
     `(${inr(rateFinding?.amountInr ?? 0)} rate over-billing and ${inr(duplicateFinding?.amountInr ?? 0)} duplicate billing), leaving a correct payable of ${inr(payable)}; ` +
-    `the invoice is ${vendorData.overdueDays} days overdue, so a vendor follow-up email is drafted, ` +
+    (vendorData.trigger
+      ? `the invoice is ${vendorData.overdueDays} days overdue, so a vendor follow-up email is drafted, `
+      : `the invoice is ${vendorData.overdueDays} days overdue, not over the 14-day threshold, so no vendor follow-up is needed, `) +
     `and contract ${contractId} renews on ${renewalShort}, so a renewal log is drafted. ` +
-    `The whole chain awaits one human approval, and nothing has been held, sent or logged yet.`;
+    `The whole chain awaits one human approval, and nothing has been held or logged yet.`;
 
   const result: AgentResult = {
     referenceId,
@@ -252,13 +256,14 @@ export async function runFullCycle(
     findings,
     draft: {
       kind: "finding",
-      subject: `Full-cycle review — ${invoiceId} / ${contractId}`,
+      subject: `Full-cycle review: ${invoiceId} / ${contractId}`,
       body,
     },
     citations,
     requiresApproval: true,
+    followupTriggered: vendorData.trigger,
     approvalNote:
-      "Approving executes the whole chain: the payment hold on the disputed amount, the vendor follow-up email, and the renewal log. Rejecting executes nothing.",
+      "Approving executes the whole chain: the payment hold on the disputed amount, the vendor follow-up email (a draft, nothing is actually sent), and the renewal log. Rejecting executes nothing.",
     latencyMs: Date.now() - started,
     engine: vendorData.engine,
     engineLabel: labelFor(vendorData.engine, vendorData.fallbackReason),
@@ -295,7 +300,7 @@ const EXECUTED_ACTIONS = [
 
 const ACTION_LABELS: Record<(typeof EXECUTED_ACTIONS)[number], string> = {
   fullcycle_payment_hold: "payment hold",
-  fullcycle_vendor_email_sent: "vendor email sent",
+  fullcycle_vendor_email_sent: "vendor follow-up draft logged",
   fullcycle_renewal_logged: "renewal logged",
 };
 
@@ -318,18 +323,20 @@ export function executeFullCycleApproval(
       action: "fullcycle_rejected",
       flow: "full-cycle",
       citations,
-      detail: `Human rejected the full-cycle review for ${result.referenceId}. Nothing executed: no payment hold, no vendor email sent, and no renewal log written.`,
+      detail: `Human rejected the full-cycle review for ${result.referenceId}. Nothing executed: no payment hold, no vendor follow-up logged, and no renewal log written.`,
       decision,
       amountInr: disputed || undefined,
     });
     return {
-      confirmation: `Rejected. Nothing executed for reference ${result.referenceId}: no payment hold, no vendor email sent, and no renewal log written.`,
+      confirmation: `Rejected. Nothing executed for reference ${result.referenceId}: no payment hold, no vendor follow-up logged, and no renewal log written.`,
       actions: [],
     };
   }
 
   const verb = decision === "edited" ? "edited and approved" : "approved";
-  for (const action of EXECUTED_ACTIONS) {
+  // No vendor follow-up is logged when the invoice is not over the threshold (F-10).
+  const executed = EXECUTED_ACTIONS.filter((a) => a !== "fullcycle_vendor_email_sent" || result.followupTriggered !== false);
+  for (const action of executed) {
     logEntry({
       referenceId: result.referenceId,
       sessionId: result.sessionId,
@@ -349,9 +356,7 @@ export function executeFullCycleApproval(
     confirmation:
       `${decision === "edited" ? "Approved with your edits" : "Approved"}. ` +
       `Executed for reference ${result.referenceId}: ` +
-      `payment hold (fullcycle_payment_hold), ` +
-      `vendor email sent (fullcycle_vendor_email_sent), ` +
-      `and renewal logged (fullcycle_renewal_logged).`,
-    actions: [...EXECUTED_ACTIONS],
+      executed.map((a) => `${ACTION_LABELS[a]} (${a})`).join(", ") + ".",
+    actions: [...executed],
   };
 }
