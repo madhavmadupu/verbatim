@@ -6,9 +6,9 @@
 // in-memory only on serverless (read-only FS), overridable via
 // VERBATIM_DATA_DIR so tests run against a temp dir.
 
-import fs from "fs";
 import path from "path";
 import { logEntry, nextRef } from "./audit";
+import { loadJson, saveJson } from "./store";
 
 export interface LedgerEntry {
   idempotencyKey: string;
@@ -29,22 +29,20 @@ const FILE = path.join(DATA_DIR, "ledger.json");
 
 let entries: LedgerEntry[] = [];
 let loaded = false;
+let frozen = false; // corrupt file with no backup: never write over it
 
 function load() {
   if (loaded) return;
   loaded = true;
-  try {
-    const raw = fs.readFileSync(FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    entries = parsed.entries ?? [];
-  } catch {
-    // No file yet — start fresh (serverless or first run).
-  }
+  const r = loadJson<{ entries?: LedgerEntry[] }>(FILE);
+  frozen = r.frozen;
+  entries = r.data?.entries ?? []; // no file yet (serverless or first run), or frozen
 }
 
 function persist() {
+  if (frozen) return;
   try {
-    fs.writeFileSync(FILE, JSON.stringify({ entries }, null, 2), "utf8");
+    saveJson(FILE, { entries });
   } catch {
     // Serverless / read-only FS — in-memory only.
   }
@@ -90,6 +88,9 @@ export function postEntry(
   });
   return { entry: posted, deduped: false };
 }
+
+const REVERSAL_REFUSED = (ref: string) =>
+  `Ledger entry ${ref} is a reversal and cannot be undone. Undo the original entry instead.`;
 
 /** Reverse one posted entry in place (never deletes it) and post a new
  *  reversal entry. Shared by undoEntry (single) and undoAll (a whole
@@ -141,6 +142,7 @@ export function undoEntry(
   if (!original) {
     return { ok: false, reason: `No ledger entry found for referenceId ${referenceId}.` };
   }
+  if (original.type === "reversal") return { ok: false, reason: REVERSAL_REFUSED(referenceId) };
   if (original.status === "reversed") {
     return { ok: false, reason: `Ledger entry ${referenceId} is already reversed.` };
   }
@@ -159,6 +161,10 @@ export function undoAll(
   | { ok: true; originals: LedgerEntry[]; reversals: LedgerEntry[] }
   | { ok: false; reason: string } {
   load();
+  // A reversal is itself "posted"; undoing it would post another reversal forever.
+  if (entries.some((e) => e.referenceId === referenceId && e.type === "reversal")) {
+    return { ok: false, reason: REVERSAL_REFUSED(referenceId) };
+  }
   const posted = entries.filter((e) => e.referenceId === referenceId && e.status === "posted");
   if (posted.length === 0) {
     const any = entries.find((e) => e.referenceId === referenceId);

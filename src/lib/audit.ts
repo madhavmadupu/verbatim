@@ -4,8 +4,8 @@
 // src/data/audit-trail.json; on serverless it lives in memory for the
 // lifetime of the instance and can be exported as JSON/CSV from the UI.
 
-import fs from "fs";
 import path from "path";
+import { loadJson, saveJson } from "./store";
 
 export interface AuditEntry {
   referenceId: string;
@@ -29,23 +29,24 @@ const FILE = path.join(DATA_DIR, "audit-trail.json");
 let entries: AuditEntry[] = [];
 let counters: Record<string, number> = { AUD: 1041, VND: 200, CNT: 300, SES: 100, REV: 100, CYC: 100 };
 let loaded = false;
+let frozen = false; // corrupt file with no backup: never write over it
 
 function load() {
   if (loaded) return;
   loaded = true;
-  try {
-    const raw = fs.readFileSync(FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    entries = parsed.entries ?? [];
-    counters = { ...counters, ...(parsed.counters ?? {}) };
-  } catch {
-    // No file yet — start fresh (serverless or first run).
-  }
+  const r = loadJson<{ entries?: AuditEntry[]; counters?: Record<string, number> }>(FILE);
+  frozen = r.frozen;
+  if (!r.data) return; // no file yet (serverless or first run), or frozen
+  entries = r.data.entries ?? [];
+  counters = { ...counters, ...(r.data.counters ?? {}) };
+  // A restored backup can be one write behind: skip one number so an ID issued just before the corruption is never reused.
+  if (r.restored) for (const k of Object.keys(counters)) counters[k] += 1;
 }
 
 function persist() {
+  if (frozen) return;
   try {
-    fs.writeFileSync(FILE, JSON.stringify({ entries, counters }, null, 2), "utf8");
+    saveJson(FILE, { entries, counters });
   } catch {
     // Serverless / read-only FS — in-memory only.
   }
