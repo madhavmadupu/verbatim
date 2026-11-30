@@ -37,7 +37,7 @@ function getClient(): GoogleGenerativeAI | null {
 }
 
 export interface IntentResult {
-  flow: "audit-check" | "vendor-followup" | "contracting" | "unknown";
+  flow: "audit-check" | "vendor-followup" | "contracting" | "full-cycle" | "unknown";
   invoiceId?: string;
   contractId?: string;
   confidence: number;
@@ -48,21 +48,164 @@ const FLOW_DESCRIPTIONS = `
 - audit-check: verify an invoice against a contract, flag mismatches, partial audit check.
 - vendor-followup: chase a vendor about a pending/overdue invoice, draft a follow-up email.
 - contracting: pull payment terms / renewal date from a vendor contract and log them.
+- full-cycle: do the complete review in one go — audit the invoice against the contract, chase the vendor about it, and check the contract renewal, all chained together under one approval.
 `;
 
-/** Classify the spoken instruction into one of the three flows. */
+/** Classify the spoken instruction into one of the four flows. */
+
+// --- Spoken-ID normalisation (rule-based fallback only) --------------------
+// Speech recognition often returns an invoice/contract ID as words, not
+// digits ("INV four eight two one", "INV chaar aath do ek",
+// "CNT one zero four", "INV forty eight twenty one"). Normalise those
+// spoken forms to digits BEFORE the INV/CNT regexes run, so the rest of
+// the classifier (and the Gemini path's ID pass-through) sees plain IDs.
+
+const DIGIT_WORDS: Record<string, string> = {
+  zero: "0", one: "1", two: "2", three: "3", four: "4",
+  five: "5", six: "6", seven: "7", eight: "8", nine: "9",
+  // Hindi digit words (romanised, as returned by en-IN speech recognition).
+  shoonya: "0", shunya: "0", ek: "1", do: "2", teen: "3",
+  char: "4", chaar: "4", paanch: "5", panch: "5",
+  chhah: "6", chah: "6", saat: "7", sath: "7", aath: "8", nau: "9",
+};
+
+const TENS_WORDS: Record<string, string> = {
+  twenty: "20", thirty: "30", forty: "40", fifty: "50", sixty: "60",
+  seventy: "70", eighty: "80", ninety: "90",
+};
+
+const UNIT_WORDS: Record<string, string> = {
+  one: "1", two: "2", three: "3", four: "4", five: "5",
+  six: "6", seven: "7", eight: "8", nine: "9",
+};
+
+/** Convert a run of spoken number tokens to digits, or null if any token
+ *  is not a number word. Handles digit-by-digit ("four eight two one"),
+ *  grouped tens ("forty eight twenty one" -> "4821") and plain digits. */
+function spokenTokensToDigits(tokens: string[]): string | null {
+  let out = "";
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i].toLowerCase();
+    if (/^\d+$/.test(tok)) {
+      out += tok;
+      continue;
+    }
+    const tens = TENS_WORDS[tok];
+    if (tens) {
+      const next = tokens[i + 1]?.toLowerCase();
+      if (next && UNIT_WORDS[next]) {
+        out += tens[0] + UNIT_WORDS[next];
+        i++;
+      } else {
+        out += tens;
+      }
+      continue;
+    }
+    if (tok === "oh") {
+      out += "0"; // "four eight two oh" for ...20
+      continue;
+    }
+    const d = DIGIT_WORDS[tok];
+    if (d !== undefined) {
+      out += d;
+      continue;
+    }
+    return null;
+  }
+  return out;
+}
+
+function normalizeSpokenIds(transcript: string): string {
+  // Devanagari digits (hi-IN recognition can return ४८२१) -> ASCII digits.
+  let out = transcript.replace(/[०-९]/g, (d) => String("०१२३४५६७८९".indexOf(d)));
+
+  // 1. INV-/CNT-prefixed spoken runs: "INV four eight two one",
+  //    "INV chaar aath do ek", "CNT one zero four",
+  //    "INV forty eight twenty one". The (?![A-Za-z]) guard keeps the
+  //    word "invoice" itself from matching as an "inv" prefix.
+  out = out.replace(
+    /\b(inv|cnt)(?![A-Za-z])[-\s]*((?:[A-Za-z]+|\d+)(?:[\s-]+(?:[A-Za-z]+|\d+))*)/gi,
+    (match, prefix: string) => {
+      const run = match.slice(prefix.length).replace(/^[^A-Za-z0-9]+/, "");
+      const tokens = run.split(/[\s-]+/).map((t) => t.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ""));
+      const numTokens: string[] = [];
+      for (const tok of tokens) {
+        const low = tok.toLowerCase();
+        if (/^\d+$/.test(low) || DIGIT_WORDS[low] !== undefined || TENS_WORDS[low] !== undefined || low === "oh") {
+          numTokens.push(tok);
+        } else {
+          break;
+        }
+      }
+      if (numTokens.length === 0) return match;
+      const digits = spokenTokensToDigits(numTokens);
+      if (digits === null || digits.length === 0) return match;
+      const rest = tokens.slice(numTokens.length).join(" ");
+      return `${prefix.toUpperCase()}-${digits}${rest ? ` ${rest}` : ""}`;
+    }
+  );
+
+  // 2. Bare spoken runs with no INV/CNT prefix, e.g. a self-correction
+  //    "nahi nahi, four eight two one". Only runs that parse to exactly
+  //    4 digits (an invoice ID) are rewritten.
+  const numWordAlt = [...Object.keys(DIGIT_WORDS), ...Object.keys(TENS_WORDS)].join("|");
+  out = out.replace(
+    new RegExp(`\\b((?:${numWordAlt})(?:[\\s-]+(?:${numWordAlt})){1,})\\b`, "gi"),
+    (m) => {
+      const digits = spokenTokensToDigits(m.split(/[\s-]+/));
+      return digits !== null && digits.length === 4 ? digits : m;
+    }
+  );
+
+  return out;
+}
+
+/** Extract invoice/contract IDs from (possibly spoken-word) transcript.
+ *  Self-correction rule: when more than one invoice ID is mentioned
+ *  ("INV-4819 nahi nahi, 4821"), the LAST one wins. A bare 4-digit number
+ *  also counts as the invoice ID when it follows a correction marker
+ *  ("nahi nahi", "arre", "sorry", "matlab") or the word "invoice"/"inv"
+ *  — that is how truncated speech ("verify invoice INV-48... arre 4821")
+ *  still resolves. Years (19xx/20xx) never count as invoice IDs. */
+function extractIds(transcript: string): { invoiceId?: string; contractId?: string } {
+  const normalized = normalizeSpokenIds(transcript);
+
+  const invoiceMatches = [...normalized.matchAll(/INV[-\s]?(\d{4})/gi)];
+  const contractMatches = [...normalized.matchAll(/CNT[-\s]?(\d{3})/gi)];
+  const contractId = contractMatches.length
+    ? `CNT-${contractMatches[contractMatches.length - 1][1]}`
+    : undefined;
+
+  const invSpans = invoiceMatches.map((m) => [m.index ?? 0, (m.index ?? 0) + m[0].length]);
+  const candidates: { index: number; value: string }[] = invoiceMatches.map((m) => ({
+    index: m.index ?? 0,
+    value: `INV-${m[1]}`,
+  }));
+  for (const m of normalized.matchAll(/\b(\d{4})\b/g)) {
+    const idx = m.index ?? 0;
+    if (invSpans.some(([s, e]) => idx >= s && idx < e)) continue; // digits of an INV-#### match
+    if (/^(19|20)\d{2}$/.test(m[1])) continue; // a year, not an invoice ID
+    const before = normalized.slice(Math.max(0, idx - 20), idx).toLowerCase();
+    const afterCorrection = /(nahi nahi|nahi|arre|sorry|matlab|actually|i mean)\b/.test(before);
+    const afterInvoiceWord = /(invoice|inv)[\s-]*$/.test(before);
+    if (afterCorrection || afterInvoiceWord) {
+      candidates.push({ index: idx, value: `INV-${m[1]}` });
+    }
+  }
+  candidates.sort((a, b) => a.index - b.index);
+  const invoiceId = candidates.length ? candidates[candidates.length - 1].value : undefined;
+  return { invoiceId, contractId };
+}
+
 export async function classifyIntent(transcript: string): Promise<IntentResult> {
-  const invoiceMatch = transcript.match(/INV[-\s]?(\d{4})/i);
-  const contractMatch = transcript.match(/CNT[-\s]?(\d{3})/i);
-  const invoiceId = invoiceMatch ? `INV-${invoiceMatch[1]}` : undefined;
-  const contractId = contractMatch ? `CNT-${contractMatch[1]}` : undefined;
+  const { invoiceId, contractId } = extractIds(transcript);
 
   const gemini = getClient();
   if (gemini) {
     try {
       const model = gemini.getGenerativeModel({ model: "gemini-2.5-flash" });
       const prompt = `You are the intent classifier for Verbatim, a voice-first audit and vendor operations agent.
-Classify this spoken instruction into exactly one flow: audit-check, vendor-followup, contracting, or unknown.
+Classify this spoken instruction into exactly one flow: audit-check, vendor-followup, contracting, full-cycle, or unknown.
 ${FLOW_DESCRIPTIONS}
 Instruction: "${transcript}"
 Reply with JSON only: {"flow": "...", "confidence": 0.0-1.0, "reason": "one short sentence"}`;
@@ -76,14 +219,33 @@ Reply with JSON only: {"flow": "...", "confidence": 0.0-1.0, "reason": "one shor
   }
 
   // Deterministic rule-based classifier (demo engine).
+  // Hinglish (roman) + Devanagari keywords sit alongside the English ones;
+  // hi-IN speech recognition can return either script for the same command.
   const t = transcript.toLowerCase();
-  if (/(verify|check|audit|mismatch|compare|flag)/.test(t) && /(invoice|inv)/.test(t)) {
+  const hasInvoiceRef = /(invoice|inv)/.test(t) || !!invoiceId;
+  // Full-cycle first: an explicit "do it all" command, or a command that
+  // names all three tools (audit + vendor chase + renewal) in one breath.
+  const namesAllThreeTools =
+    /(audit|verify|check|mismatch)/.test(t) &&
+    /(chase|follow[- ]?up|vendor)/.test(t) &&
+    /(renewal|renew|contract)/.test(t);
+  if (
+    hasInvoiceRef &&
+    (/(full[- ]?cycle|full check|end[- ]?to[- ]?end|do everything|full review|complete review|poora check|pura check|sab kuch|saara kaam|ek saath)/.test(t) ||
+      namesAllThreeTools)
+  ) {
+    return { flow: "full-cycle", invoiceId, contractId, confidence: 0.97, reason: "Keywords: full-cycle / all three tools in one command." };
+  }
+  if (
+    /(verify|check|audit|mismatch|compare|flag|duplicate|jaanch|janch|galti|farq|rate galat|check karo|verify karo|जाँच|जांच|चेक|गलत|दोहरा)/.test(t) &&
+    hasInvoiceRef
+  ) {
     return { flow: "audit-check", invoiceId, contractId, confidence: 0.97, reason: "Keywords: verify/check invoice against contract." };
   }
-  if (/(chase|follow[- ]?up|pending|overdue|remind|email.*vendor|vendor.*email|nudge)/.test(t)) {
+  if (/(chase|follow[- ]?up|pending|overdue|remind|email.*vendor|vendor.*email|nudge|chase karo|follow up karo|email bhejo|yaad dila|vendor ko bolo|payment kab|मेल|भेजो|ईमेल|बकाया|भुगतान)/.test(t)) {
     return { flow: "vendor-followup", invoiceId, contractId, confidence: 0.96, reason: "Keywords: chase/follow-up on pending invoice." };
   }
-  if (/(payment terms|renewal|renew|contract.*term|pull.*term|log.*renewal)/.test(t)) {
+  if (/(payment terms|renewal|renew|contract.*term|pull.*term|log.*renewal|terms nikalo|renewal kab|kab renew|contract ke terms|notice date|नवीनीकरण|शर्तें|शर्ते|अनुबंध)/.test(t)) {
     return { flow: "contracting", invoiceId, contractId, confidence: 0.96, reason: "Keywords: payment terms / renewal from contract." };
   }
   return { flow: "unknown", invoiceId, contractId, confidence: 0.4, reason: "No flow keywords matched." };

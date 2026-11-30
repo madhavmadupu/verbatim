@@ -21,10 +21,13 @@ export interface AuditEntry {
   amountInr?: number;
 }
 
-const FILE = path.join(process.cwd(), "src", "data", "audit-trail.json");
+// Writable data dir is overridable so tests can run against a temp dir
+// without touching the tracked audit-trail.json (set VERBATIM_DATA_DIR).
+const DATA_DIR = process.env.VERBATIM_DATA_DIR ?? path.join(process.cwd(), "src", "data");
+const FILE = path.join(DATA_DIR, "audit-trail.json");
 
 let entries: AuditEntry[] = [];
-let counters: Record<string, number> = { AUD: 1041, VND: 200, CNT: 300, SES: 100 };
+let counters: Record<string, number> = { AUD: 1041, VND: 200, CNT: 300, SES: 100, REV: 100, CYC: 100 };
 let loaded = false;
 
 function load() {
@@ -48,7 +51,7 @@ function persist() {
   }
 }
 
-export function nextRef(prefix: "AUD" | "VND" | "CNT" | "SES"): string {
+export function nextRef(prefix: "AUD" | "VND" | "CNT" | "SES" | "REV" | "CYC"): string {
   load();
   counters[prefix] = (counters[prefix] ?? 0) + 1;
   persist();

@@ -7,7 +7,7 @@ export async function GET() {
     product: "Verbatim — Spoken. Verified. On record.",
     engine: engineLabel(),
     liveModel: "gemini-3.8-live (adapter ready; enable with GEMINI_API_KEY + GEMINI_LIVE_ENABLED=true on Cloud Run)",
-    flows: ["audit-check", "vendor-followup", "contracting"],
+    flows: ["audit-check", "vendor-followup", "contracting", "full-cycle"],
     mode: process.env.GEMINI_API_KEY ? "gemini" : "demo",
   });
 }

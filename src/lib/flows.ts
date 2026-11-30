@@ -15,8 +15,10 @@ import {
 } from "./corpus";
 import { classifyIntent, draftWithGemini, activeEngine, engineLabel, Engine } from "./gemini";
 import { logEntry, nextRef } from "./audit";
+import { runFullCycle, executeFullCycleApproval } from "./orchestration";
+import { postEntry } from "./ledger";
 
-export type FlowId = "audit-check" | "vendor-followup" | "contracting";
+export type FlowId = "audit-check" | "vendor-followup" | "contracting" | "full-cycle";
 
 export interface PlanStep {
   label: string;
@@ -61,6 +63,7 @@ const FLOW_LABELS: Record<FlowId, string> = {
   "audit-check": "Partial audit check",
   "vendor-followup": "Vendor follow-up",
   contracting: "Contracting step",
+  "full-cycle": "Full-cycle review",
 };
 
 function inr(n: number): string {
@@ -84,7 +87,7 @@ export async function runFlow(transcript: string): Promise<AgentResult> {
       transcript,
       plan: [{ label: "Understand instruction", status: "done", detail: "No matching flow found" }],
       summary:
-        "I could not match that instruction to one of the three demo flows. Try: “Verify invoice INV-4821 against contract CNT-104 and flag mismatches”, “Chase the vendor on pending invoice INV-4821 and draft the email”, or “Pull the payment terms from contract CNT-104 and log the renewal date”.",
+        "I could not match that instruction to one of the four demo flows. Try: “Verify invoice INV-4821 against contract CNT-104 and flag mismatches”, “Chase the vendor on pending invoice INV-4821 and draft the email”, “Pull the payment terms from contract CNT-104 and log the renewal date”, or “Do the full check on invoice INV-4821: audit it, chase the vendor and check the renewal”.",
       findings: [],
       draft: { kind: "none", body: "" },
       citations,
@@ -99,26 +102,37 @@ export async function runFlow(transcript: string): Promise<AgentResult> {
 
   const flow = intent.flow as FlowId;
   const referenceId = nextRef(
-    flow === "audit-check" ? "AUD" : flow === "vendor-followup" ? "VND" : "CNT"
+    flow === "audit-check"
+      ? "AUD"
+      : flow === "vendor-followup"
+        ? "VND"
+        : flow === "contracting"
+          ? "CNT"
+          : "CYC"
   );
 
   let result: AgentResult;
   if (flow === "audit-check") result = await runAuditCheck(transcript, invoiceId, contractId, sessionId, referenceId, started);
   else if (flow === "vendor-followup") result = await runVendorFollowup(transcript, invoiceId, contractId, sessionId, referenceId, started);
-  else result = await runContracting(transcript, contractId, sessionId, referenceId, started);
+  else if (flow === "contracting") result = await runContracting(transcript, contractId, sessionId, referenceId, started);
+  else result = await runFullCycle(transcript, invoiceId, contractId, sessionId, referenceId, started);
 
   pending.set(referenceId, result);
-  logEntry({
-    referenceId,
-    sessionId,
-    actor: "agent",
-    action: "flow_executed_pending_approval",
-    flow,
-    transcript,
-    citations: result.citations.map((c) => `${c.docId} §${c.section}`),
-    detail: result.summary,
-    amountInr: result.findings.reduce((s, f) => s + (f.amountInr ?? 0), 0) || undefined,
-  });
+  // runFullCycle already logs its own flow_executed_pending_approval entry
+  // (plus one entry per tool call); logging it again here would double it.
+  if (flow !== "full-cycle") {
+    logEntry({
+      referenceId,
+      sessionId,
+      actor: "agent",
+      action: "flow_executed_pending_approval",
+      flow,
+      transcript,
+      citations: result.citations.map((c) => `${c.docId} §${c.section}`),
+      detail: result.summary,
+      amountInr: result.findings.reduce((s, f) => s + (f.amountInr ?? 0), 0) || undefined,
+    });
+  }
   return result;
 }
 
@@ -127,7 +141,7 @@ export async function runFlow(transcript: string): Promise<AgentResult> {
 /** Compute findings from the documents — rate comparison + duplicate
  *  detection. Shared by the audit-check flow and the vendor follow-up
  *  (which needs the disputed total for its draft). */
-function computeAuditFindings(
+export function computeAuditFindings(
   invoiceText: string,
   contractText: string,
   invoiceId: string,
@@ -249,21 +263,27 @@ async function runAuditCheck(
 
 // ------------------------------------------------------------ vendor follow-up
 
-async function runVendorFollowup(
-  transcript: string,
+export interface VendorFollowupData {
+  findings: Finding[];
+  draft: { kind: "email"; subject: string; body: string };
+  citations: Citation[];
+  overdueDays: number;
+  dueDate: string;
+  total: string;
+  status: string;
+  trigger: boolean;
+  disputed: number;
+  engine: Engine;
+}
+
+/** Build the vendor follow-up step (computed data + drafted email) — shared
+ *  by the vendor-follow-up flow and the orchestrated full-cycle flow, so
+ *  both flows always state figures the audit check actually produced. */
+export async function buildVendorFollowupDraft(
   invoiceId: string,
   contractId: string,
-  sessionId: string,
-  referenceId: string,
-  started: number
-): Promise<AgentResult> {
-  const plan: PlanStep[] = [
-    { label: "Understand instruction", status: "done", detail: `Pending invoice ${invoiceId}` },
-    { label: "Retrieve invoice status and payment policy", status: "done" },
-    { label: "Check overdue rules (14-day follow-up trigger)", status: "done" },
-    { label: "Draft vendor follow-up email", status: "done" },
-  ];
-
+  referenceId: string
+): Promise<VendorFollowupData> {
   const invoice = getDoc(invoiceId);
   const meta = parseInvoiceMeta(invoice.text);
   const citations = retrieve(
@@ -311,41 +331,74 @@ async function runVendorFollowup(
   );
 
   return {
-    referenceId,
-    sessionId,
-    flow: "vendor-followup",
-    flowLabel: FLOW_LABELS["vendor-followup"],
-    transcript,
-    plan,
-    summary: `${invoiceId} is ${overdueDays} days overdue (due ${dueDate}, ${total}). The 14-day follow-up rule applies, so I drafted a reminder to the vendor. It is not sent yet — approve it and I will mark it sent and log it.`,
     findings,
     draft: { kind: "email", subject: `Follow-up on pending invoice ${invoiceId} — ${total} due ${dueDate}`, body: drafted.text },
     citations,
-    requiresApproval: true,
-    approvalNote: "Approving marks this email as sent (demo: drafted and logged, not actually emailed) and logs the follow-up to the audit trail.",
-    latencyMs: Date.now() - started,
+    overdueDays,
+    dueDate,
+    total,
+    status,
+    trigger,
+    disputed,
     engine: drafted.engine,
-    engineLabel: engineLabel(),
-    voiceConfirmation: `Vendor follow-up drafted for invoice ${invoiceId}, ${overdueDays} days overdue. Reference ${referenceId}. Awaiting your approval to send.`,
   };
 }
 
-// ----------------------------------------------------------------- contracting
-
-async function runContracting(
+async function runVendorFollowup(
   transcript: string,
+  invoiceId: string,
   contractId: string,
   sessionId: string,
   referenceId: string,
   started: number
 ): Promise<AgentResult> {
   const plan: PlanStep[] = [
-    { label: "Understand instruction", status: "done", detail: `Contract ${contractId}` },
-    { label: "Retrieve contract and renewal rules", status: "done" },
-    { label: "Extract payment terms and renewal date", status: "done" },
-    { label: "Draft renewal log entry", status: "done" },
+    { label: "Understand instruction", status: "done", detail: `Pending invoice ${invoiceId}` },
+    { label: "Retrieve invoice status and payment policy", status: "done" },
+    { label: "Check overdue rules (14-day follow-up trigger)", status: "done" },
+    { label: "Draft vendor follow-up email", status: "done" },
   ];
 
+  const data = await buildVendorFollowupDraft(invoiceId, contractId, referenceId);
+
+  return {
+    referenceId,
+    sessionId,
+    flow: "vendor-followup",
+    flowLabel: FLOW_LABELS["vendor-followup"],
+    transcript,
+    plan,
+    summary: `${invoiceId} is ${data.overdueDays} days overdue (due ${data.dueDate}, ${data.total}). The 14-day follow-up rule applies, so I drafted a reminder to the vendor. It is not sent yet — approve it and I will mark it sent and log it.`,
+    findings: data.findings,
+    draft: data.draft,
+    citations: data.citations,
+    requiresApproval: true,
+    approvalNote: "Approving marks this email as sent (demo: drafted and logged, not actually emailed) and logs the follow-up to the audit trail.",
+    latencyMs: Date.now() - started,
+    engine: data.engine,
+    engineLabel: engineLabel(),
+    voiceConfirmation: `Vendor follow-up drafted for invoice ${invoiceId}, ${data.overdueDays} days overdue. Reference ${referenceId}. Awaiting your approval to send.`,
+  };
+}
+
+// ----------------------------------------------------------------- contracting
+
+export interface ContractingData {
+  findings: Finding[];
+  draft: { kind: "log"; subject: string; body: string };
+  citations: Citation[];
+  terms: string;
+  renewal: string;
+  notice: string;
+  engine: Engine;
+}
+
+/** Build the contracting step (extracted terms + drafted renewal log) —
+ *  shared by the contracting flow and the orchestrated full-cycle flow. */
+export async function buildContractingDraft(
+  contractId: string,
+  referenceId: string
+): Promise<ContractingData> {
   const contract = getDoc(contractId);
   const citations = retrieve(
     `contract ${contractId} payment terms renewal date notice period`,
@@ -383,22 +436,49 @@ async function runContracting(
   );
 
   return {
+    findings,
+    draft: { kind: "log", subject: `Renewal log — ${contractId}`, body: drafted.text },
+    citations,
+    terms,
+    renewal,
+    notice,
+    engine: drafted.engine,
+  };
+}
+
+async function runContracting(
+  transcript: string,
+  contractId: string,
+  sessionId: string,
+  referenceId: string,
+  started: number
+): Promise<AgentResult> {
+  const plan: PlanStep[] = [
+    { label: "Understand instruction", status: "done", detail: `Contract ${contractId}` },
+    { label: "Retrieve contract and renewal rules", status: "done" },
+    { label: "Extract payment terms and renewal date", status: "done" },
+    { label: "Draft renewal log entry", status: "done" },
+  ];
+
+  const data = await buildContractingDraft(contractId, referenceId);
+
+  return {
     referenceId,
     sessionId,
     flow: "contracting",
     flowLabel: FLOW_LABELS["contracting"],
     transcript,
     plan,
-    summary: `Contract ${contractId}: payment terms are ${terms}. Renewal date is ${renewal}, with the notice deadline on ${notice}. The log entry is drafted and waiting for your approval.`,
-    findings,
-    draft: { kind: "log", subject: `Renewal log — ${contractId}`, body: drafted.text },
-    citations,
+    summary: `Contract ${contractId}: payment terms are ${data.terms}. Renewal date is ${data.renewal}, with the notice deadline on ${data.notice}. The log entry is drafted and waiting for your approval.`,
+    findings: data.findings,
+    draft: data.draft,
+    citations: data.citations,
     requiresApproval: true,
     approvalNote: "Approving writes this renewal entry to the contract tracker and the audit trail.",
     latencyMs: Date.now() - started,
-    engine: drafted.engine,
+    engine: data.engine,
     engineLabel: engineLabel(),
-    voiceConfirmation: `Contract ${contractId} checked. Payment terms Net 30, renewal ${renewal}. Reference ${referenceId}. Awaiting your approval to log it.`,
+    voiceConfirmation: `Contract ${contractId} checked. Payment terms Net 30, renewal ${data.renewal}. Reference ${referenceId}. Awaiting your approval to log it.`,
   };
 }
 
@@ -429,6 +509,22 @@ export function executeApproval(
   }
   pending.delete(referenceId);
 
+  // Full-cycle: one approval executes the whole chain (payment hold +
+  // vendor email + renewal log); rejecting executes nothing. The ledger
+  // posts are idempotent, so a replayed approval cannot double-post.
+  if (result.flow === "full-cycle") {
+    const fc = executeFullCycleApproval(result, decision, editedText);
+    if (decision !== "rejected") {
+      const disputed = result.findings.reduce((s, f) => s + (f.amountInr ?? 0), 0);
+      const invoiceId = result.transcript.match(/INV[-\s]?\d{4}/i)?.[0]?.toUpperCase().replace(/\s/, "-") ?? "INV-4821";
+      const contractId = result.transcript.match(/CNT[-\s]?\d{3}/i)?.[0]?.toUpperCase().replace(/\s/, "-") ?? "CNT-104";
+      postEntry(`hold:${referenceId}`, { referenceId, type: "payment_hold", amountInr: disputed || undefined, invoiceId, contractId });
+      postEntry(`email:${referenceId}`, { referenceId, type: "vendor_email_sent", invoiceId, contractId });
+      postEntry(`renewal:${referenceId}`, { referenceId, type: "renewal_log", contractId });
+    }
+    return { ok: true, referenceId, decision, confirmation: fc.confirmation, auditReference: referenceId };
+  }
+
   const action =
     result.flow === "audit-check"
       ? "finding_logged_payment_hold"
@@ -453,6 +549,21 @@ export function executeApproval(
     decision,
     amountInr: result.findings.reduce((s, f) => s + (f.amountInr ?? 0), 0) || undefined,
   });
+
+  // Ledger: an approved action is posted exactly once per reference ID
+  // (idempotency key). A rejection posts nothing.
+  if (decision !== "rejected") {
+    const invoiceId = result.transcript.match(/INV[-\s]?\d{4}/i)?.[0]?.toUpperCase().replace(/\s/, "-");
+    const contractId = result.transcript.match(/CNT[-\s]?\d{3}/i)?.[0]?.toUpperCase().replace(/\s/, "-");
+    const disputed = result.findings.reduce((s, f) => s + (f.amountInr ?? 0), 0);
+    if (result.flow === "audit-check") {
+      postEntry(`hold:${referenceId}`, { referenceId, type: "payment_hold", amountInr: disputed || undefined, invoiceId, contractId });
+    } else if (result.flow === "vendor-followup") {
+      postEntry(`email:${referenceId}`, { referenceId, type: "vendor_email_sent", invoiceId, contractId });
+    } else {
+      postEntry(`renewal:${referenceId}`, { referenceId, type: "renewal_log", contractId });
+    }
+  }
 
   const confirmation =
     decision === "rejected"

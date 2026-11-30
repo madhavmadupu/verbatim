@@ -21,6 +21,8 @@ const EXAMPLES = [
   { label: "Partial audit check", text: "Verify invoice INV-4821 against contract CNT-104 and flag mismatches" },
   { label: "Vendor follow-up", text: "Chase the vendor on pending invoice INV-4821 and draft the email" },
   { label: "Contracting step", text: "Pull the payment terms from contract CNT-104 and log the renewal date" },
+  { label: "Full-cycle review", text: "Do the full check on invoice INV-4821: audit it, chase the vendor and check the contract renewal" },
+  { label: "Hinglish command", text: "arre um, INV-4821 ka audit karo na, mismatch flag karo" },
 ];
 
 const inr = (n?: number) => (n == null ? "" : "₹" + n.toLocaleString("en-IN"));
@@ -37,6 +39,8 @@ export default function Home() {
   const [confirmation, setConfirmation] = useState("");
   const [editing, setEditing] = useState(false);
   const [editedText, setEditedText] = useState("");
+  const [approvedRef, setApprovedRef] = useState("");
+  const [undoMsg, setUndoMsg] = useState("");
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [spoken, setSpoken] = useState(false);
   const recogRef = useRef<any>(null);
@@ -68,6 +72,7 @@ export default function Home() {
   const runInstruction = useCallback(async (text: string) => {
     if (!text.trim()) return;
     setBusy(true); setError(""); setResult(null); setConfirmation(""); setEditing(false); setSpoken(false);
+    setApprovedRef(""); setUndoMsg("");
     setTranscript(text);
     try {
       const r = await fetch("/api/agent", {
@@ -129,12 +134,39 @@ export default function Home() {
       if (j.ok) {
         speak(j.confirmation);
         setSpoken(true);
+        if (decision !== "rejected") setApprovedRef(result.referenceId);
         loadAudit();
       }
     } finally {
       setBusy(false);
     }
   }, [result, editedText, speak, loadAudit]);
+
+  const undoApproved = useCallback(async () => {
+    if (!approvedRef) return;
+    setBusy(true);
+    try {
+      const r = await fetch("/api/ledger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "undo", referenceId: approvedRef }),
+      });
+      const j = await r.json();
+      if (j.ok) {
+        const reversals = j.reversals ?? (j.reversal ? [j.reversal] : []);
+        const refs = reversals.map((x: any) => x.referenceId).join(", ");
+        setUndoMsg(`Undone — reversal${reversals.length === 1 ? "" : "s"} ${refs} posted. The original entr${reversals.length === 1 ? "y is" : "ies are"} kept in the ledger, marked reversed; nothing was silently deleted.`);
+        setApprovedRef("");
+      } else {
+        setUndoMsg(j.reason || "Undo failed.");
+      }
+      loadAudit();
+    } catch {
+      setUndoMsg("Undo failed — could not reach the ledger.");
+    } finally {
+      setBusy(false);
+    }
+  }, [approvedRef, loadAudit]);
 
   return (
     <div className="wrap">
@@ -249,6 +281,13 @@ export default function Home() {
             <div className="confirm">
               <b>Done.</b> {confirmation}
               {spoken && <div style={{ marginTop: 6, fontSize: 13 }}>🔊 Spoken back by voice with the reference ID.</div>}
+              {approvedRef && (
+                <div style={{ marginTop: 10 }}>
+                  <button className="btn" disabled={busy} onClick={undoApproved}>↩ Undo this ledger entry</button>
+                  <span style={{ fontSize: 13, color: "#93a3c4", marginLeft: 8 }}>Undo posts a reversal — the original stays on record.</span>
+                </div>
+              )}
+              {undoMsg && <div style={{ marginTop: 8, fontSize: 13 }}>{undoMsg}</div>}
             </div>
           )}
         </>

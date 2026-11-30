@@ -1,0 +1,19 @@
+import { NextRequest, NextResponse } from "next/server";
+import { listEntries, undoAll } from "../../../lib/ledger";
+
+export async function GET() {
+  return NextResponse.json({ entries: listEntries() });
+}
+
+export async function POST(req: NextRequest) {
+  const body = await req.json().catch(() => ({}));
+  if (body.action !== "undo" || typeof body.referenceId !== "string" || !body.referenceId) {
+    return NextResponse.json(
+      { ok: false, reason: "Only { action: \"undo\", referenceId } is supported." },
+      { status: 400 }
+    );
+  }
+  // undoAll reverses every still-posted entry sharing the referenceId:
+  // one entry for a single-flow approval, three for a full-cycle chain.
+  return NextResponse.json(undoAll(body.referenceId));
+}

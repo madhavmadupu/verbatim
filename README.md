@@ -8,7 +8,7 @@ Built by Madhav Madupu. All vendors, invoices and contracts are **synthetic
 sample data** — no real PwC / Google Maps client data, vendor names or
 internal tools.
 
-## What it does (3 core voice flows)
+## What it does (4 voice flows)
 
 1. **Partial audit check** — "Verify invoice INV-4821 against contract CNT-104
    and flag mismatches." The agent retrieves the invoice + contract + audit
@@ -20,12 +20,42 @@ internal tools.
 3. **Contracting step** — "Pull the payment terms from contract CNT-104 and
    log the renewal date." Extracts Net 30 terms, renewal 15 Mar 2027 and the
    29 Jan 2027 notice deadline, and drafts the renewal log entry.
+4. **Full-cycle review** — "Do the full check on invoice INV-4821: audit it,
+   chase the vendor and check the contract renewal." One spoken command chains
+   all three tools end to end (audit check → vendor follow-up draft →
+   contract renewal check) under a single human approval: approving executes
+   the whole chain (payment hold + vendor email + renewal log), rejecting
+   executes nothing. Citations are kept per step and unioned, covering all
+   four source documents.
 
 Every flow ends at a **human approval gate** (Approve / Edit / Reject) before
 anything that changes money or vendor status executes. Every tool call,
 transcript, citation and approval decision is written to the **audit trail**
 with a reference ID (exportable as CSV). The agent confirms completed work
 back by voice with the reference ID.
+
+## Transactional safety — idempotent ledger + undo
+
+Approved actions are posted to an **idempotent ledger** (`src/lib/ledger.ts`,
+`GET/POST /api/ledger`): every write carries a unique idempotency key
+(`hold:<referenceId>`, `email:<referenceId>`, `renewal:<referenceId>`), and
+replaying the same write is deduped, never double-posted. A posted entry can
+be **undone** from the confirmation panel ("Undo this ledger entry"): the
+original entry is kept and marked `reversed`, and a new reversal entry is
+posted to the audit trail — nothing is ever silently deleted. Undoing a
+full-cycle approval reverses all three of its entries.
+
+## Noisy Hindi / Hinglish voice handling
+
+The voice console accepts Hinglish commands (try the "Hinglish command"
+example: "arre um, INV-4821 ka audit karo na, mismatch flag karo"). The
+classifier (`src/lib/gemini.ts`) handles code-mixed Hindi-English, filler
+words, Devanagari keywords, spoken digit-word invoice/contract IDs
+("INV four eight two one", "INV chaar aath do ek", "INV forty eight
+twenty one"), and self-corrections ("INV-4819 nahi nahi, 4821") — the last
+ID wins. Proof: `tests/hinglish.test.ts` runs 22 noisy-fixture
+classifications plus 2 end-to-end `runFlow` checks against the real seed
+corpus, all passing. Known limits are listed in `../METRICS.md` §10.
 
 ## Run locally
 
@@ -81,9 +111,12 @@ Voice console (Next.js, src/app/page.tsx)
         ├─ Intent      →  src/lib/gemini.ts (Gemini text or demo rules)
         ├─ Retrieval   →  src/lib/corpus.ts (TF-scored RAG over src/data/*.md)
         ├─ Execution   →  rate comparison, duplicate detection, drafting
+        ├─ Orchestration → src/lib/orchestration.ts (full-cycle chain)
         ├─ Approval    →  Approve / Edit / Reject (human gate)
+        ├─ Ledger      →  src/lib/ledger.ts (idempotent writes + undo)
         └─ Audit trail →  src/lib/audit.ts (JSON file locally, memory on serverless)
   └─ GET /api/audit (?format=csv)
+  └─ GET/POST /api/ledger (list entries; undo by reference ID)
 ```
 
 Sample corpus (`src/data/`): `contract-cnt-104.md`, `invoice-inv-4821.md`
