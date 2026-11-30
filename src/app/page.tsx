@@ -190,7 +190,7 @@ export default function Home() {
         <button className={`mic ${listening ? "listening" : ""}`} onClick={toggleMic} disabled={busy} title="Tap to speak">
           {listening ? "■" : "🎙"}
         </button>
-        <div style={{ fontSize: 13, color: "#93a3c4" }}>
+        <div className="sub">
           {listening ? "Listening… speak now (English, Hindi or Hinglish)" : speechSupported ? "Tap the mic and speak, or type below" : "Mic input needs Chrome — type below or use an example"}
         </div>
         <div className="transcript">
@@ -205,7 +205,7 @@ export default function Home() {
             {busy ? "Working…" : "Run instruction"}
           </button>
         </div>
-        <div className="row">
+        <div className="row examples">
           {EXAMPLES.map((ex) => (
             <button key={ex.label} className="btn" disabled={busy} onClick={() => runInstruction(ex.text)}>
               {ex.label}
@@ -214,13 +214,13 @@ export default function Home() {
         </div>
       </div>
 
-      {error && <div className="err" style={{ marginTop: 16 }}>{error}</div>}
+      {error && <div className="err">{error}</div>}
 
       {result && (
         <>
           <div className="panel">
-            <h2>{result.flowLabel} <span style={{ color: "#93a3c4", fontWeight: 400, fontSize: 13 }}>· {result.referenceId}</span></h2>
-            <p style={{ lineHeight: 1.6, fontSize: 15 }}>{result.summary}</p>
+            <h2>{result.flowLabel} <small>· {result.referenceId}</small></h2>
+            <p className="lead">{result.summary}</p>
             <div className="meta">
               <span>Session {result.sessionId}</span>
               <span>{result.latencyMs} ms</span>
@@ -260,14 +260,14 @@ export default function Home() {
           {result.requiresApproval && !confirmation && (
             <div className="panel approval">
               <h2>Human approval required</h2>
-              <p style={{ fontSize: 14, color: "#93a3c4", lineHeight: 1.5, marginBottom: 12 }}>{result.approvalNote}</p>
-              {result.draft.subject && <p style={{ fontSize: 14, marginBottom: 8 }}><b>{result.draft.subject}</b></p>}
+              <p className="sub" style={{ marginBottom: 14 }}>{result.approvalNote}</p>
+              {result.draft.subject && <p style={{ marginBottom: 8 }}><b>{result.draft.subject}</b></p>}
               {editing ? (
                 <textarea value={editedText} onChange={(e) => setEditedText(e.target.value)} />
               ) : (
                 <div className="draft">{result.draft.body}</div>
               )}
-              <div className="row" style={{ marginTop: 14, justifyContent: "flex-start" }}>
+              <div className="row start">
                 {!editing && <button className="btn approve" disabled={busy} onClick={() => decide("approved")}>✓ Approve</button>}
                 {editing
                   ? <button className="btn approve" disabled={busy} onClick={() => decide("edited")}>✓ Approve with edits</button>
@@ -280,14 +280,14 @@ export default function Home() {
           {confirmation && (
             <div className="confirm">
               <b>Done.</b> {confirmation}
-              {spoken && <div style={{ marginTop: 6, fontSize: 13 }}>🔊 Spoken back by voice with the reference ID.</div>}
+              {spoken && <div className="more">🔊 Spoken back by voice with the reference ID.</div>}
               {approvedRef && (
-                <div style={{ marginTop: 10 }}>
+                <div className="row">
                   <button className="btn" disabled={busy} onClick={undoApproved}>↩ Undo this ledger entry</button>
-                  <span style={{ fontSize: 13, color: "#93a3c4", marginLeft: 8 }}>Undo posts a reversal — the original stays on record.</span>
+                  <span className="sub">Undo posts a reversal — the original stays on record.</span>
                 </div>
               )}
-              {undoMsg && <div style={{ marginTop: 8, fontSize: 13 }}>{undoMsg}</div>}
+              {undoMsg && <div className="more">{undoMsg}</div>}
             </div>
           )}
         </>
@@ -295,17 +295,17 @@ export default function Home() {
 
       <div className="panel">
         <h2>Audit trail</h2>
-        <p style={{ fontSize: 13, color: "#93a3c4", marginBottom: 12 }}>
+        <p className="sub" style={{ marginBottom: 14 }}>
           Every tool call, transcript, citation and approval decision — replayable by reference ID.
         </p>
-        <div className="row" style={{ justifyContent: "flex-start", marginBottom: 12 }}>
+        <div className="row start" style={{ marginBottom: 12 }}>
           <button className="btn" onClick={loadAudit}>↻ Refresh</button>
           <a className="btn" href="/api/audit?format=csv" download>⬇ Export CSV</a>
         </div>
         {audit.length === 0 ? (
-          <p style={{ color: "#93a3c4", fontSize: 14 }}>No entries yet — run a voice instruction above.</p>
+          <p className="sub">No entries yet — run a voice instruction above.</p>
         ) : (
-          <div style={{ overflowX: "auto" }}>
+          <div className="tablewrap">
             <table>
               <thead><tr><th>Reference</th><th>Time</th><th>Actor</th><th>Action</th><th>Detail</th></tr></thead>
               <tbody>
