@@ -44,6 +44,11 @@ export default function Home() {
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [spoken, setSpoken] = useState(false);
   const recogRef = useRef<any>(null);
+  const resultHeadingRef = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (result) resultHeadingRef.current?.focus();
+  }, [result]);
 
   const loadAudit = useCallback(async () => {
     try {
@@ -80,7 +85,8 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ transcript: text }),
       });
-      const j = await r.json();
+      const j = await r.json().catch(() => null);
+      if (!j) throw new Error("The agent could not be reached — please try again.");
       if (!r.ok) throw new Error(j.error || "Agent failed");
       setResult(j);
       setEditedText(j.draft?.body ?? "");
@@ -114,7 +120,12 @@ export default function Home() {
       if (final) runInstruction(final);
     };
     rec.onend = () => setListening(false);
-    rec.onerror = () => setListening(false);
+    rec.onerror = (ev: any) => {
+      setListening(false);
+      if (["not-allowed", "service-not-allowed", "audio-capture"].includes(ev?.error)) {
+        setError("Microphone unavailable — permission denied or no mic. Type the instruction or use an example instead.");
+      }
+    };
     recogRef.current = rec;
     setListening(true);
     rec.start();
@@ -122,21 +133,25 @@ export default function Home() {
 
   const decide = useCallback(async (decision: "approved" | "edited" | "rejected") => {
     if (!result) return;
-    setBusy(true);
+    setBusy(true); setError("");
     try {
       const r = await fetch("/api/agent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "approve", referenceId: result.referenceId, decision, editedText: decision === "edited" ? editedText : undefined }),
       });
-      const j = await r.json();
-      setConfirmation(j.confirmation || "");
-      if (j.ok) {
-        speak(j.confirmation);
-        setSpoken(true);
-        if (decision !== "rejected") setApprovedRef(result.referenceId);
-        loadAudit();
+      const j = await r.json().catch(() => null);
+      if (!r.ok || !j?.ok) {
+        setError(j?.error || j?.reason || "Approval failed — please try again.");
+        return;
       }
+      setConfirmation(j.confirmation || "");
+      speak(j.confirmation);
+      setSpoken(true);
+      if (decision !== "rejected") setApprovedRef(result.referenceId);
+      loadAudit();
+    } catch {
+      setError("Approval failed — please try again.");
     } finally {
       setBusy(false);
     }
@@ -187,7 +202,7 @@ export default function Home() {
       <div className="panel console">
         <h2>Voice console</h2>
         {listening && <div className="wave"><i /><i /><i /><i /><i /></div>}
-        <button className={`mic ${listening ? "listening" : ""}`} onClick={toggleMic} disabled={busy} title="Tap to speak">
+        <button className={`mic ${listening ? "listening" : ""}`} onClick={toggleMic} disabled={busy} title="Tap to speak" aria-label={listening ? "Stop listening" : "Tap to speak"}>
           {listening ? "■" : "🎙"}
         </button>
         <div className="sub">
@@ -214,12 +229,12 @@ export default function Home() {
         </div>
       </div>
 
-      {error && <div className="err">{error}</div>}
+      {error && <div className="err" aria-live="polite">{error}</div>}
 
       {result && (
         <>
-          <div className="panel">
-            <h2>{result.flowLabel} <small>· {result.referenceId}</small></h2>
+          <div className="panel" aria-live="polite">
+            <h2 ref={resultHeadingRef} tabIndex={-1}>{result.flowLabel} <small>· {result.referenceId}</small></h2>
             <p className="lead">{result.summary}</p>
             <div className="meta">
               <span>Session {result.sessionId}</span>

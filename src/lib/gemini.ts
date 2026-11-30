@@ -42,6 +42,61 @@ export interface IntentResult {
   contractId?: string;
   confidence: number;
   reason: string;
+  /** Engine that actually produced this classification. */
+  engine?: Engine;
+  /** Set when Gemini was attempted but we fell back to rules. */
+  fallbackReason?: string;
+}
+
+const MODEL = "gemini-2.5-flash";
+const CLASSIFY_TIMEOUT_MS = 15_000;
+const DRAFT_TIMEOUT_MS = 20_000;
+const RETRY_BACKOFF_MS = 400;
+const VALID_FLOWS: IntentResult["flow"][] = ["audit-check", "vendor-followup", "contracting", "full-cycle", "unknown"];
+
+/** Per-request label from the engine that actually ran. */
+export function labelFor(engine: Engine, fallbackReason?: string): string {
+  if (engine === "gemini-text") return "Gemini (gemini-2.5-flash)";
+  return fallbackReason
+    ? "Demo engine — Gemini unavailable, on-device fallback"
+    : "Demo engine — set GEMINI_API_KEY for live Gemini";
+}
+
+/** One Gemini text call bounded by a hard deadline (abort signal + race), with
+ *  a single retry on 429/5xx. Throws on timeout/failure; callers fall back. */
+async function generateText(gemini: GoogleGenerativeAI, prompt: string, timeoutMs: number, what: string): Promise<string> {
+  const ac = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      ac.abort();
+      reject(new Error(`Gemini ${what} timed out after ${timeoutMs / 1000}s`));
+    }, timeoutMs);
+  });
+  const run = async (): Promise<string> => {
+    const model = gemini.getGenerativeModel({ model: MODEL });
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const res = await model.generateContent(prompt, { signal: ac.signal });
+        return res.response.text();
+      } catch (e) {
+        const status = (e as { status?: number }).status;
+        const retryable = status === 429 || (status !== undefined && status >= 500);
+        if (attempt > 0 || !retryable || ac.signal.aborted) throw e;
+        await new Promise((r) => setTimeout(r, RETRY_BACKOFF_MS));
+      }
+    }
+  };
+  try {
+    return await Promise.race([run(), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function reasonFor(e: unknown, what: string, usedWhat: string): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  return /timed out/.test(msg) ? `${msg}; used ${usedWhat}` : `Gemini ${what} failed (${msg}); used ${usedWhat}`;
 }
 
 const FLOW_DESCRIPTIONS = `
@@ -200,24 +255,42 @@ function extractIds(transcript: string): { invoiceId?: string; contractId?: stri
 export async function classifyIntent(transcript: string): Promise<IntentResult> {
   const { invoiceId, contractId } = extractIds(transcript);
 
+  let fallbackReason: string | undefined;
   const gemini = getClient();
   if (gemini) {
     try {
-      const model = gemini.getGenerativeModel({ model: "gemini-2.5-flash" });
       const prompt = `You are the intent classifier for Verbatim, a voice-first audit and vendor operations agent.
 Classify this spoken instruction into exactly one flow: audit-check, vendor-followup, contracting, full-cycle, or unknown.
 ${FLOW_DESCRIPTIONS}
 Instruction: "${transcript}"
 Reply with JSON only: {"flow": "...", "confidence": 0.0-1.0, "reason": "one short sentence"}`;
-      const res = await model.generateContent(prompt);
-      const text = res.response.text().replace(/```json|```/g, "").trim();
-      const parsed = JSON.parse(text);
-      return { ...parsed, invoiceId, contractId };
+      const raw = await generateText(gemini, prompt, CLASSIFY_TIMEOUT_MS, "classify");
+      const parsed = JSON.parse(raw.replace(/```json|```/g, "").trim());
+      if (
+        !parsed ||
+        !VALID_FLOWS.includes(parsed.flow) ||
+        typeof parsed.confidence !== "number" ||
+        !Number.isFinite(parsed.confidence)
+      ) {
+        throw new Error("invalid classify output");
+      }
+      return {
+        flow: parsed.flow,
+        confidence: parsed.confidence,
+        reason: typeof parsed.reason === "string" ? parsed.reason : "Classified by Gemini.",
+        invoiceId,
+        contractId,
+        engine: "gemini-text",
+      };
     } catch (e) {
-      console.error("[gemini] classify failed, falling back to rules:", e);
+      fallbackReason = reasonFor(e, "classify", "rule classifier");
+      console.error("[gemini] classify failed, falling back to rules:", fallbackReason);
     }
   }
+  return { ...ruleClassify(transcript, invoiceId, contractId), engine: "demo-mock", fallbackReason };
+}
 
+function ruleClassify(transcript: string, invoiceId?: string, contractId?: string): IntentResult {
   // Deterministic rule-based classifier (demo engine).
   // Hinglish (roman) + Devanagari keywords sit alongside the English ones;
   // hi-IN speech recognition can return either script for the same command.
@@ -256,20 +329,21 @@ export async function draftWithGemini(
   kind: "finding" | "email" | "log",
   context: string,
   fallback: string
-): Promise<{ text: string; engine: Engine }> {
+): Promise<{ text: string; engine: Engine; fallbackReason?: string }> {
   const gemini = getClient();
   if (!gemini) return { text: fallback, engine: "demo-mock" };
   try {
-    const model = gemini.getGenerativeModel({ model: "gemini-2.5-flash" });
     const prompts: Record<string, string> = {
       finding: `You are Verbatim, an audit assistant. Write a concise audit finding (max 120 words) from this grounded context. State only facts present in the context, with amounts. Context:\n${context}`,
       email: `You are Verbatim, a vendor operations assistant. Draft a short, professional vendor follow-up email (max 150 words) from this grounded context. Include the invoice ID, amount, due date, and disputed amount if any. Do not invent names or figures. Context:\n${context}`,
       log: `You are Verbatim. Write a one-paragraph renewal log entry (max 80 words) from this grounded context, stating payment terms, renewal date and notice deadline. Context:\n${context}`,
     };
-    const res = await model.generateContent(prompts[kind]);
-    return { text: res.response.text().trim(), engine: "gemini-text" };
+    const text = (await generateText(gemini, prompts[kind], DRAFT_TIMEOUT_MS, "draft")).trim();
+    if (!text) throw new Error("empty draft");
+    return { text, engine: "gemini-text" };
   } catch (e) {
-    console.error("[gemini] draft failed, using deterministic draft:", e);
-    return { text: fallback, engine: "demo-mock" };
+    const fallbackReason = reasonFor(e, "draft", "deterministic draft");
+    console.error("[gemini] draft failed, using deterministic draft:", fallbackReason);
+    return { text: fallback, engine: "demo-mock", fallbackReason };
   }
 }

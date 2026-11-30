@@ -13,7 +13,7 @@ import {
   parseInvoiceMeta,
   Citation,
 } from "./corpus";
-import { classifyIntent, draftWithGemini, activeEngine, engineLabel, Engine } from "./gemini";
+import { classifyIntent, draftWithGemini, activeEngine, engineLabel, labelFor, Engine } from "./gemini";
 import { logEntry, nextRef } from "./audit";
 import { runFullCycle, executeFullCycleApproval } from "./orchestration";
 import { postEntry } from "./ledger";
@@ -50,6 +50,8 @@ export interface AgentResult {
   engine: Engine;
   engineLabel: string;
   voiceConfirmation: string;
+  invoiceId?: string;
+  contractId?: string;
 }
 
 // Pending approvals live in memory, keyed by referenceId.
@@ -70,10 +72,83 @@ function inr(n: number): string {
   return "₹" + n.toLocaleString("en-IN");
 }
 
+// --- Transcript preprocessing (runs before classifyIntent) -------------------
+const DEVANAGARI_DIGITS: Record<string, string> = {
+  शून्य: "0", एक: "1", दो: "2", तीन: "3", चार: "4",
+  पाँच: "5", पांच: "5", छह: "6", सात: "7", आठ: "8", नौ: "9",
+};
+const DEV_WORD = Object.keys(DEVANAGARI_DIGITS).join("|");
+const DEV_RUN = new RegExp(
+  `(?<![\\p{L}\\p{M}])(?:${DEV_WORD})(?:\\s+(?:${DEV_WORD})){2,}(?![\\p{L}\\p{M}])`,
+  "gu"
+);
+const AMOUNT_CUE_BEFORE = /(₹|\brupees?\b|\brs\b\.?|\bamount\b|\btotal\b|\bdue\b)[^\d]{0,20}$/i;
+
+/** Normalise a transcript for the rule/ID extractor in gemini.ts (which we
+ *  do not own). (1) Runs of 3-4 Devanagari digit words become one
+ *  ASCII digit string ("INV चार आठ दो एक" -> "INV 4821"). (2) A bare 4-digit
+ *  amount right after an amount cue becomes the placeholder "AMOUNT" so it
+ *  cannot be misread as an invoice ID. INV-####/CNT-### IDs are never touched.
+ *  shortcut: Hindi grouped-tens words stay unsupported (digit-by-digit only). */
+export function preprocessTranscript(transcript: string): string {
+  const joined = transcript.replace(DEV_RUN, (run) => {
+    const words = run.split(/\s+/);
+    return words.length <= 4 ? words.map((w) => DEVANAGARI_DIGITS[w]).join("") : run;
+  });
+  return joined.replace(/\b\d{4}\b/g, (num, offset: number) => {
+    const before = joined.slice(Math.max(0, offset - 24), offset);
+    if (/(inv|cnt)[-\s]*$/i.test(before)) return num; // part of an INV/CNT reference
+    return AMOUNT_CUE_BEFORE.test(before) ? "AMOUNT" : num;
+  });
+}
+
+/** Result for an explicitly-named invoice/contract that is not in the corpus:
+ *  nothing is checked, nothing is queued for approval. */
+function notFoundResult(
+  flow: FlowId,
+  missing: string[],
+  transcript: string,
+  sessionId: string,
+  referenceId: string,
+  started: number
+): AgentResult {
+  const summary = `${missing.join(" and ")} ${missing.length > 1 ? "were" : "was"} not found in the demo corpus. Nothing was checked, and no action is waiting for approval.`;
+  logEntry({
+    referenceId,
+    sessionId,
+    actor: "agent",
+    action: "flow_not_found",
+    flow,
+    transcript,
+    detail: summary,
+  });
+  return {
+    referenceId,
+    sessionId,
+    flow,
+    flowLabel: FLOW_LABELS[flow],
+    transcript,
+    plan: [
+      { label: "Understand instruction", status: "done", detail: missing.join(", ") },
+      { label: "Retrieve invoice and contract", status: "done", detail: "not found" },
+    ],
+    summary,
+    findings: [],
+    draft: { kind: "none", body: "" },
+    citations: retrieve(transcript, ["POL-AUD-02", "POL-VP-01"], 2),
+    requiresApproval: false,
+    approvalNote: "",
+    latencyMs: Date.now() - started,
+    engine: activeEngine(),
+    engineLabel: engineLabel(),
+    voiceConfirmation: "",
+  };
+}
+
 export async function runFlow(transcript: string): Promise<AgentResult> {
   const started = Date.now();
   const sessionId = nextRef("SES");
-  const intent = await classifyIntent(transcript);
+  const intent = await classifyIntent(preprocessTranscript(transcript));
   const invoiceId = intent.invoiceId ?? "INV-4821";
   const contractId = intent.contractId ?? "CNT-104";
 
@@ -111,13 +186,22 @@ export async function runFlow(transcript: string): Promise<AgentResult> {
           : "CYC"
   );
 
+  // Only an EXPLICITLY named but unknown ID is "not found"; omitted IDs keep
+  // the demo defaults. Contracting never uses an invoice, so only checks the contract.
+  const missing: string[] = [];
+  if (flow !== "contracting" && intent.invoiceId && !getDoc(intent.invoiceId).text) missing.push(`Invoice ${intent.invoiceId}`);
+  if (intent.contractId && !getDoc(intent.contractId).text) missing.push(`Contract ${intent.contractId}`);
+  if (missing.length) return notFoundResult(flow, missing, transcript, sessionId, referenceId, started);
+
   let result: AgentResult;
   if (flow === "audit-check") result = await runAuditCheck(transcript, invoiceId, contractId, sessionId, referenceId, started);
   else if (flow === "vendor-followup") result = await runVendorFollowup(transcript, invoiceId, contractId, sessionId, referenceId, started);
   else if (flow === "contracting") result = await runContracting(transcript, contractId, sessionId, referenceId, started);
   else result = await runFullCycle(transcript, invoiceId, contractId, sessionId, referenceId, started);
 
-  pending.set(referenceId, result);
+  result.invoiceId = invoiceId;
+  result.contractId = contractId;
+  if (!(flow === "full-cycle" && !result.requiresApproval)) pending.set(referenceId, result);
   // runFullCycle already logs its own flow_executed_pending_approval entry
   // (plus one entry per tool call); logging it again here would double it.
   if (flow !== "full-cycle") {
@@ -138,6 +222,25 @@ export async function runFlow(transcript: string): Promise<AgentResult> {
 
 // ---------------------------------------------------------------- audit check
 
+const GENERIC_WORDS = new Set(["daily", "services", "service", "guard", "shift", "monthly", "preventive", "maintenance"]);
+
+/** A rate-card service name minus generic words, e.g.
+ *  "security guard (night shift)" -> ["security", "night"]. */
+function distinctiveKeywords(service: string): string[] {
+  return service.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !GENERIC_WORDS.has(w));
+}
+
+/** Contracted unit per service (lowercased name) from the rate-card Unit column. */
+function parseRateUnits(contractText: string): Map<string, "day" | "month" | "quarter"> {
+  const units = new Map<string, "day" | "month" | "quarter">();
+  for (const line of contractText.split("\n")) {
+    const m = line.match(/^\|\s*([^|]+?)\s*\|\s*₹[\d,]+\s*\|\s*([^|]+?)\s*\|/);
+    const u = m?.[2].toLowerCase().match(/quarter|month|day/)?.[0] as "day" | "month" | "quarter" | undefined;
+    if (m && u) units.set(m[1].toLowerCase(), u);
+  }
+  return units;
+}
+
 /** Compute findings from the documents — rate comparison + duplicate
  *  detection. Shared by the audit-check flow and the vendor follow-up
  *  (which needs the disputed total for its draft). */
@@ -153,22 +256,31 @@ export function computeAuditFindings(
   const findings: Finding[] = [];
 
   // Rate comparison — computed from the documents, not canned.
+  const units = parseRateUnits(contractText);
+  const contractCitation = citations.find((c) => c.docId === contractId) ?? citations[0];
   for (const line of lines) {
-    const key = line.description.toLowerCase();
+    // Best match = the service with the most distinctive keywords, all present in the line.
+    let best: { service: string; rate: number; kw: number } | undefined;
     for (const [service, rate] of rates) {
-      if (key.includes(service.split(" ")[0]) && (key.includes("cleaning") || key.includes("security") || key.includes("pest"))) {
-        if (service.includes("cleaning") && key.includes("cleaning") && line.rate !== rate) {
-          const days = parseInt(line.qty, 10) || 0;
-          findings.push({
-            title: "Rate mismatch — daily cleaning services",
-            detail: `Billed at ${inr(line.rate)}/day against the contracted ${inr(rate)}/day in ${contractId} §1. Over-billing of ${inr((line.rate - rate) * days)} over ${days} days.`,
-            amountInr: (line.rate - rate) * days,
-            citation: citations.find((c) => c.docId === contractId) ?? citations[0],
-          });
-        }
-        break;
-      }
+      const kws = distinctiveKeywords(service);
+      const hit = kws.length > 0 && kws.every((k) => new RegExp(`\\b${k}\\b`, "i").test(line.description));
+      if (hit && (!best || kws.length > best.kw)) best = { service, rate, kw: kws.length };
     }
+    // The contract only requires flagging lines priced ABOVE the rate card.
+    if (!best || line.rate <= best.rate) continue;
+
+    const unit = units.get(best.service);
+    const q = line.qty.match(/^(\d+(?:\.\d+)?)\s*(day|month|quarter)s?\b/i);
+    const aligned = q && unit && q[2].toLowerCase() === unit;
+    const amount = aligned ? (line.rate - best.rate) * parseFloat(q[1]) : line.amount;
+    findings.push({
+      title: `Rate mismatch — ${best.service}`,
+      detail: aligned
+        ? `Billed at ${inr(line.rate)}/${unit} against the contracted ${inr(best.rate)}/${unit} in ${contractId} §1. Over-billing of ${inr(amount)} over ${q[1]} ${unit}${parseFloat(q[1]) === 1 ? "" : "s"}.`
+        : `Line ${line.n} is billed at ${inr(line.rate)} (qty ${line.qty}) against the contracted ${inr(best.rate)}${unit ? `/${unit}` : ""} in ${contractId} §1. The billing unit or quantity could not be aligned with the contracted unit, so the full line amount ${inr(amount)} is flagged as the disputed figure.`,
+      amountInr: amount,
+      citation: contractCitation,
+    });
   }
 
   // Duplicate detection — a line billing a specific date for a service
@@ -256,7 +368,7 @@ async function runAuditCheck(
     approvalNote: "Approving logs this finding to the audit trail and places the disputed amount on payment hold. Rejecting discards it.",
     latencyMs: Date.now() - started,
     engine: drafted.engine,
-    engineLabel: engineLabel(),
+    engineLabel: labelFor(drafted.engine, drafted.fallbackReason),
     voiceConfirmation: `Audit check complete. ${findings.length} mismatch${findings.length === 1 ? "" : "es"} found on invoice ${invoiceId}, ${inr(totalDisputed)} in dispute. Reference ${referenceId}. Awaiting your approval.`,
   };
 }
@@ -273,6 +385,7 @@ export interface VendorFollowupData {
   status: string;
   trigger: boolean;
   disputed: number;
+  fallbackReason?: string;
   engine: Engine;
 }
 
@@ -341,6 +454,7 @@ export async function buildVendorFollowupDraft(
     trigger,
     disputed,
     engine: drafted.engine,
+    fallbackReason: drafted.fallbackReason,
   };
 }
 
@@ -376,7 +490,7 @@ async function runVendorFollowup(
     approvalNote: "Approving marks this email as sent (demo: drafted and logged, not actually emailed) and logs the follow-up to the audit trail.",
     latencyMs: Date.now() - started,
     engine: data.engine,
-    engineLabel: engineLabel(),
+    engineLabel: labelFor(data.engine, data.fallbackReason),
     voiceConfirmation: `Vendor follow-up drafted for invoice ${invoiceId}, ${data.overdueDays} days overdue. Reference ${referenceId}. Awaiting your approval to send.`,
   };
 }
@@ -391,6 +505,7 @@ export interface ContractingData {
   renewal: string;
   notice: string;
   engine: Engine;
+  fallbackReason?: string;
 }
 
 /** Build the contracting step (extracted terms + drafted renewal log) —
@@ -443,6 +558,7 @@ export async function buildContractingDraft(
     renewal,
     notice,
     engine: drafted.engine,
+    fallbackReason: drafted.fallbackReason,
   };
 }
 
@@ -477,7 +593,7 @@ async function runContracting(
     approvalNote: "Approving writes this renewal entry to the contract tracker and the audit trail.",
     latencyMs: Date.now() - started,
     engine: data.engine,
-    engineLabel: engineLabel(),
+    engineLabel: labelFor(data.engine, data.fallbackReason),
     voiceConfirmation: `Contract ${contractId} checked. Payment terms Net 30, renewal ${data.renewal}. Reference ${referenceId}. Awaiting your approval to log it.`,
   };
 }
@@ -507,6 +623,15 @@ export function executeApproval(
       auditReference: referenceId,
     };
   }
+  if (!result.requiresApproval) {
+    return {
+      ok: false,
+      referenceId,
+      decision,
+      confirmation: "This result does not require approval, so no action was taken.",
+      auditReference: referenceId,
+    };
+  }
   pending.delete(referenceId);
 
   // Full-cycle: one approval executes the whole chain (payment hold +
@@ -516,8 +641,8 @@ export function executeApproval(
     const fc = executeFullCycleApproval(result, decision, editedText);
     if (decision !== "rejected") {
       const disputed = result.findings.reduce((s, f) => s + (f.amountInr ?? 0), 0);
-      const invoiceId = result.transcript.match(/INV[-\s]?\d{4}/i)?.[0]?.toUpperCase().replace(/\s/, "-") ?? "INV-4821";
-      const contractId = result.transcript.match(/CNT[-\s]?\d{3}/i)?.[0]?.toUpperCase().replace(/\s/, "-") ?? "CNT-104";
+      const invoiceId = result.invoiceId ?? result.transcript.match(/INV[-\s]?\d{4}/i)?.[0]?.toUpperCase().replace(/\s/, "-") ?? "INV-4821";
+      const contractId = result.contractId ?? result.transcript.match(/CNT[-\s]?\d{3}/i)?.[0]?.toUpperCase().replace(/\s/, "-") ?? "CNT-104";
       postEntry(`hold:${referenceId}`, { referenceId, type: "payment_hold", amountInr: disputed || undefined, invoiceId, contractId });
       postEntry(`email:${referenceId}`, { referenceId, type: "vendor_email_sent", invoiceId, contractId });
       postEntry(`renewal:${referenceId}`, { referenceId, type: "renewal_log", contractId });
@@ -553,8 +678,8 @@ export function executeApproval(
   // Ledger: an approved action is posted exactly once per reference ID
   // (idempotency key). A rejection posts nothing.
   if (decision !== "rejected") {
-    const invoiceId = result.transcript.match(/INV[-\s]?\d{4}/i)?.[0]?.toUpperCase().replace(/\s/, "-");
-    const contractId = result.transcript.match(/CNT[-\s]?\d{3}/i)?.[0]?.toUpperCase().replace(/\s/, "-");
+    const invoiceId = result.invoiceId ?? result.transcript.match(/INV[-\s]?\d{4}/i)?.[0]?.toUpperCase().replace(/\s/, "-");
+    const contractId = result.contractId ?? result.transcript.match(/CNT[-\s]?\d{3}/i)?.[0]?.toUpperCase().replace(/\s/, "-");
     const disputed = result.findings.reduce((s, f) => s + (f.amountInr ?? 0), 0);
     if (result.flow === "audit-check") {
       postEntry(`hold:${referenceId}`, { referenceId, type: "payment_hold", amountInr: disputed || undefined, invoiceId, contractId });
@@ -571,7 +696,7 @@ export function executeApproval(
       : decision === "edited"
         ? `Approved with your edits. ${result.flowLabel} recorded under reference ${referenceId}.`
         : result.flow === "audit-check"
-          ? `Approved. Finding logged and ${result.findings.reduce((s, f) => s + (f.amountInr ?? 0), 0).toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 })} placed on payment hold for invoice ${result.transcript.match(/INV[-\s]?\d{4}/i)?.[0] ?? "INV-4821"}. Reference ${referenceId}.`
+          ? `Approved. Finding logged and ${result.findings.reduce((s, f) => s + (f.amountInr ?? 0), 0).toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 })} placed on payment hold for invoice ${result.invoiceId ?? result.transcript.match(/INV[-\s]?\d{4}/i)?.[0] ?? "INV-4821"}. Reference ${referenceId}.`
           : result.flow === "vendor-followup"
             ? `Approved. Vendor follow-up email marked sent and logged. Reference ${referenceId}.`
             : `Approved. Renewal entry logged to the contract tracker. Reference ${referenceId}.`;

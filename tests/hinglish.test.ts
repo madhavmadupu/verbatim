@@ -7,7 +7,7 @@
 
 import { describe, it, expect } from "vitest";
 import { classifyIntent } from "../src/lib/gemini";
-import { runFlow } from "../src/lib/flows";
+import { runFlow, preprocessTranscript } from "../src/lib/flows";
 
 // Force the deterministic demo engine: a GEMINI_API_KEY in the environment
 // would route classifyIntent through live Gemini and make these tests
@@ -192,5 +192,86 @@ describe("runFlow — noisy Hinglish end to end", () => {
     expect(result.draft.kind).toBe("email");
     expect(result.draft.body).toContain("INV-4821");
     expect(result.summary).toContain("25 days overdue");
+  });
+});
+
+// --- Preprocessing edge cases (runFlow-based: preprocessTranscript runs in
+// runFlow before classifyIntent). IDs/amounts below are the seed corpus ones.
+
+describe("preprocessTranscript", () => {
+  it("replaces a bare 4-digit amount after an amount cue, leaves IDs alone", () => {
+    expect(preprocessTranscript("INV-4819 nahi nahi, amount 8600 ka audit karo")).toBe(
+      "INV-4819 nahi nahi, amount AMOUNT ka audit karo"
+    );
+    expect(preprocessTranscript("INV-4819 nahi nahi, ₹8600 ka audit karo")).toContain("AMOUNT");
+    expect(preprocessTranscript("INV-4819 nahi nahi, 4821 ka audit karo")).toBe(
+      "INV-4819 nahi nahi, 4821 ka audit karo"
+    );
+    expect(preprocessTranscript("total INV 4821 check karo")).toBe("total INV 4821 check karo");
+  });
+
+  it("joins runs of 3-4 Devanagari digit words, keeping the prefix", () => {
+    expect(preprocessTranscript("INV चार आठ दो एक ka audit karo")).toBe("INV 4821 ka audit karo");
+    expect(preprocessTranscript("CNT एक शून्य चार")).toBe("CNT 104");
+    expect(preprocessTranscript("INV चार आठ दो पांच")).toBe("INV 4825");
+    expect(preprocessTranscript("INV चार आठ दो पाँच")).toBe("INV 4825");
+  });
+
+  it("does not convert runs shorter than 3 words or words inside longer words", () => {
+    expect(preprocessTranscript("चार आठ बजे")).toBe("चार आठ बजे");
+    expect(preprocessTranscript("एकदम दोहरा बिल")).toBe("एकदम दोहरा बिल");
+  });
+});
+
+describe("runFlow — Hinglish edge cases", () => {
+  it("(a) amount after a correction marker is not read as the invoice ID", async () => {
+    const r = await runFlow("INV-4819 nahi nahi, amount 8600 ka audit karo");
+    expect(r.flow).toBe("audit-check");
+    expect(r.summary).toContain("INV-4819");
+    expect(r.summary).not.toContain("INV-8600");
+    expect(r.findings).toHaveLength(0);
+    expect(r.transcript).toBe("INV-4819 nahi nahi, amount 8600 ka audit karo"); // original kept
+  });
+
+  it("(a) rupee-symbol variant audits INV-4819, not INV-8600", async () => {
+    const r = await runFlow("INV-4819 nahi nahi, ₹8600 ka audit karo");
+    expect(r.flow).toBe("audit-check");
+    expect(r.summary).toContain("INV-4819");
+    expect(r.summary).not.toContain("not found");
+  });
+
+  it("(a) legitimate self-correction still resolves to INV-4821", async () => {
+    const r = await runFlow("INV-4819 nahi nahi, 4821 ka audit karo");
+    expect(r.summary).toContain("INV-4821");
+    expect(r.findings).toHaveLength(2);
+  });
+
+  it("(b) Devanagari digit words resolve the ID: audit-check on INV-4821, 2 real findings", async () => {
+    const r = await runFlow("INV चार आठ दो एक ka audit karo");
+    expect(r.flow).toBe("audit-check");
+    expect(r.summary).toContain("INV-4821");
+    expect(r.findings.map((f) => f.amountInr).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([1100, 7500]);
+  });
+
+  it("(c) fully-Devanagari command with no roman anchor and no ID stays unknown", async () => {
+    const r = await runFlow("इस चालान की जाँच करो");
+    expect(r.flow).toBe("unknown");
+    expect(r.requiresApproval).toBe(false);
+    expect(r.findings).toHaveLength(0);
+  });
+
+  it("(d) Hindi grouped-tens words are unsupported: the ID is not parsed, the demo default is used", async () => {
+    // Measured current behaviour (not a claim of support): the keyword
+    // 'check' still classifies audit-check, but no ID is extracted from
+    // 'अड़तालीस उन्नीस' (48 19), so runFlow silently falls back to the default
+    // INV-4821 instead of INV-4819. Digit-by-digit is the supported form.
+    for (const t of ["INV अड़तालीस उन्नीस check karo", "INV adtaalees unnees check karo"]) {
+      const intent = await classifyIntent(preprocessTranscript(t));
+      expect(intent.invoiceId).toBeUndefined();
+      const r = await runFlow(t);
+      expect(r.flow).toBe("audit-check");
+      expect(r.summary).toContain("INV-4821");
+      expect(r.summary).not.toContain("INV-4819");
+    }
   });
 });

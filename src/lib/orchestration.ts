@@ -12,8 +12,10 @@
 
 import { getDoc, retrieve, parseInvoiceMeta, Citation } from "./corpus";
 import { logEntry } from "./audit";
-import { engineLabel } from "./gemini";
+import { labelFor } from "./gemini";
 import {
+  VendorFollowupData,
+  ContractingData,
   computeAuditFindings,
   buildVendorFollowupDraft,
   buildContractingDraft,
@@ -60,66 +62,142 @@ export async function runFullCycle(
     { label: "Check contract renewal and draft renewal log", status: "done" },
   ];
 
+  const failedSteps: string[] = [];
+  const failStep = (action: string, label: string, e: unknown) => {
+    failedSteps.push(label);
+    console.error(`[full-cycle] ${label} step failed:`, e);
+    logEntry({
+      referenceId,
+      sessionId,
+      actor: "agent",
+      action: `${action}_failed`,
+      flow: "full-cycle",
+      transcript,
+      detail: `Full-cycle ${label} step failed: ${e instanceof Error ? e.message : String(e)}. Nothing executed.`,
+    });
+  };
+
   // --- Step 1: audit check (rate comparison + duplicate detection) ---
-  const invoice = getDoc(invoiceId);
-  const contract = getDoc(contractId);
-  const auditCitations = retrieve(
-    `invoice ${invoiceId} contract ${contractId} rate card mismatch duplicate audit check`,
-    [invoiceId, contractId, "POL-AUD-02"],
-    5
-  );
-  const auditFindings = computeAuditFindings(
-    invoice.text,
-    contract.text,
-    invoiceId,
-    contractId,
-    auditCitations
-  );
-  const disputed = auditFindings.reduce((s, f) => s + (f.amountInr ?? 0), 0);
-  const meta = parseInvoiceMeta(invoice.text);
-  const invoiceTotal = parseInt((meta["Invoice total"] ?? "0").replace(/[^0-9]/g, ""), 10) || 0;
+  let auditCitations: Citation[] = [];
+  let auditFindings: Finding[] = [];
+  let disputed = 0;
+  let invoiceTotal = 0;
+  try {
+    const invoice = getDoc(invoiceId);
+    const contract = getDoc(contractId);
+    auditCitations = retrieve(
+      `invoice ${invoiceId} contract ${contractId} rate card mismatch duplicate audit check`,
+      [invoiceId, contractId, "POL-AUD-02"],
+      5
+    );
+    auditFindings = computeAuditFindings(invoice.text, contract.text, invoiceId, contractId, auditCitations);
+    disputed = auditFindings.reduce((s, f) => s + (f.amountInr ?? 0), 0);
+    const meta = parseInvoiceMeta(invoice.text);
+    invoiceTotal = parseInt((meta["Invoice total"] ?? "0").replace(/[^0-9]/g, ""), 10) || 0;
+
+    logEntry({
+      referenceId,
+      sessionId,
+      actor: "agent",
+      action: "tool_audit_check",
+      flow: "full-cycle",
+      transcript,
+      citations: auditCitations.map((c) => `${c.docId} §${c.section}`),
+      detail: `Audit check on ${invoiceId} vs ${contractId} found ${auditFindings.length} finding(s) totalling ${inr(disputed)} in dispute.`,
+      amountInr: disputed || undefined,
+    });
+  } catch (e) {
+    auditCitations = [];
+    auditFindings = [];
+    failStep("tool_audit_check", "audit check", e);
+  }
   const payable = invoiceTotal - disputed;
 
-  logEntry({
-    referenceId,
-    sessionId,
-    actor: "agent",
-    action: "tool_audit_check",
-    flow: "full-cycle",
-    transcript,
-    citations: auditCitations.map((c) => `${c.docId} §${c.section}`),
-    detail: `Audit check on ${invoiceId} vs ${contractId} found ${auditFindings.length} finding(s) totalling ${inr(disputed)} in dispute.`,
-    amountInr: disputed || undefined,
-  });
-
   // --- Step 2: vendor follow-up email draft ---
-  const vendorData = await buildVendorFollowupDraft(invoiceId, contractId, referenceId);
-
-  logEntry({
-    referenceId,
-    sessionId,
-    actor: "agent",
-    action: "tool_vendor_followup",
-    flow: "full-cycle",
-    transcript,
-    citations: vendorData.citations.map((c) => `${c.docId} §${c.section}`),
-    detail: `Vendor follow-up drafted for ${invoiceId}: ${vendorData.overdueDays} days overdue (due ${vendorData.dueDate}, ${vendorData.total}); ${inr(vendorData.disputed)} in dispute.`,
-    amountInr: vendorData.disputed || undefined,
-  });
+  let vendorData: VendorFollowupData | undefined;
+  try {
+    vendorData = await buildVendorFollowupDraft(invoiceId, contractId, referenceId);
+    logEntry({
+      referenceId,
+      sessionId,
+      actor: "agent",
+      action: "tool_vendor_followup",
+      flow: "full-cycle",
+      transcript,
+      citations: vendorData.citations.map((c) => `${c.docId} §${c.section}`),
+      detail: `Vendor follow-up drafted for ${invoiceId}: ${vendorData.overdueDays} days overdue (due ${vendorData.dueDate}, ${vendorData.total}); ${inr(vendorData.disputed)} in dispute.`,
+      amountInr: vendorData.disputed || undefined,
+    });
+  } catch (e) {
+    vendorData = undefined;
+    failStep("tool_vendor_followup", "vendor follow-up", e);
+  }
 
   // --- Step 3: contract renewal check ---
-  const contractingData = await buildContractingDraft(contractId, referenceId);
+  let contractingData: ContractingData | undefined;
+  try {
+    contractingData = await buildContractingDraft(contractId, referenceId);
+    logEntry({
+      referenceId,
+      sessionId,
+      actor: "agent",
+      action: "tool_contract_check",
+      flow: "full-cycle",
+      transcript,
+      citations: contractingData.citations.map((c) => `${c.docId} §${c.section}`),
+      detail: `Contract ${contractId}: payment terms ${contractingData.terms}; renewal ${contractingData.renewal}; notice deadline ${contractingData.notice}.`,
+    });
+  } catch (e) {
+    contractingData = undefined;
+    failStep("tool_contract_check", "contract check", e);
+  }
 
-  logEntry({
-    referenceId,
-    sessionId,
-    actor: "agent",
-    action: "tool_contract_check",
-    flow: "full-cycle",
-    transcript,
-    citations: contractingData.citations.map((c) => `${c.docId} §${c.section}`),
-    detail: `Contract ${contractId}: payment terms ${contractingData.terms}; renewal ${contractingData.renewal}; notice deadline ${contractingData.notice}.`,
-  });
+  // --- Any failed step: report incomplete, keep what succeeded, execute nothing ---
+  if (failedSteps.length > 0 || !vendorData || !contractingData) {
+    const partialCitations = dedupeCitations([
+      ...auditCitations,
+      ...(vendorData?.citations ?? []),
+      ...(contractingData?.citations ?? []),
+    ]);
+    const incompleteSummary =
+      `Full-cycle review of ${invoiceId} against ${contractId} is incomplete: ${failedSteps.join(", ")} failed. ` +
+      `Nothing executed: no payment hold, no vendor email and no renewal log. Completed steps are kept in the audit trail for review.`;
+    logEntry({
+      referenceId,
+      sessionId,
+      actor: "agent",
+      action: "flow_incomplete_nothing_executed",
+      flow: "full-cycle",
+      transcript,
+      citations: partialCitations.map((c) => `${c.docId} §${c.section}`),
+      detail: incompleteSummary,
+    });
+    return {
+      referenceId,
+      sessionId,
+      flow: FULL_CYCLE_FLOW,
+      flowLabel: `Full-cycle review — incomplete (${failedSteps.join(", ")} failed)`,
+      transcript,
+      plan: [
+        plan[0],
+        ...failedSteps.map((l) => ({ label: `Failed: ${l}`, status: "pending" as const, detail: "Step threw; nothing executed" })),
+      ],
+      summary: incompleteSummary,
+      findings: [
+        ...auditFindings,
+        ...(vendorData?.findings ?? []),
+        ...(contractingData?.findings ?? []),
+      ],
+      draft: { kind: "none", body: "" },
+      citations: partialCitations,
+      requiresApproval: false,
+      approvalNote: "Nothing to approve: the review is incomplete and nothing was executed.",
+      latencyMs: Date.now() - started,
+      engine: vendorData?.engine ?? contractingData?.engine ?? "demo-mock",
+      engineLabel: labelFor(vendorData?.engine ?? contractingData?.engine ?? "demo-mock", vendorData?.fallbackReason ?? contractingData?.fallbackReason),
+      voiceConfirmation: `The full-cycle review is incomplete: ${failedSteps.join(", ")} failed. Nothing was executed. Reference ${referenceId}.`,
+    };
+  }
 
   // --- Combine: findings keep their own citations ---
   const findings: Finding[] = [
@@ -183,7 +261,7 @@ export async function runFullCycle(
       "Approving executes the whole chain: the payment hold on the disputed amount, the vendor follow-up email, and the renewal log. Rejecting executes nothing.",
     latencyMs: Date.now() - started,
     engine: vendorData.engine,
-    engineLabel: engineLabel(),
+    engineLabel: labelFor(vendorData.engine, vendorData.fallbackReason),
     voiceConfirmation: `Full-cycle review complete. ${inr(disputed)} in dispute on invoice ${invoiceId}, correct payable ${inr(payable)}, ${vendorData.overdueDays} days overdue, contract renews ${contractingData.renewal}. Reference ${referenceId}. Awaiting your approval for the whole chain.`,
   };
 

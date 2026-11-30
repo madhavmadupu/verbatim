@@ -12,16 +12,34 @@ export async function GET() {
   });
 }
 
+const DECISIONS = ["approved", "edited", "rejected"];
+
+function fail(error: string, status: number) {
+  return NextResponse.json({ error }, { status });
+}
+
 export async function POST(req: NextRequest) {
-  const body = await req.json().catch(() => ({}));
-  if (body.action === "approve") {
-    const result = executeApproval(body.referenceId, body.decision, body.editedText);
-    return NextResponse.json(result);
+  const raw = await req.json().catch(() => null);
+  const body = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  try {
+    if (body.action === "approve") {
+      if (typeof body.decision !== "string" || !DECISIONS.includes(body.decision)) {
+        return fail("decision must be one of: approved, edited, rejected", 400);
+      }
+      if (typeof body.referenceId !== "string" || !body.referenceId.trim()) {
+        return fail("referenceId must be a non-empty string", 400);
+      }
+      const editedText = typeof body.editedText === "string" ? body.editedText : undefined;
+      return NextResponse.json(
+        executeApproval(body.referenceId, body.decision as "approved" | "edited" | "rejected", editedText)
+      );
+    }
+    if (typeof body.transcript !== "string" || !body.transcript.trim() || body.transcript.trim().length > 2000) {
+      return fail("transcript must be a string of 1 to 2000 characters", 400);
+    }
+    return NextResponse.json(await runFlow(body.transcript.trim()));
+  } catch (e) {
+    console.error("[api/agent] unexpected failure:", e);
+    return fail(`Agent request failed: ${e instanceof Error ? e.message : "unexpected error"}`, 500);
   }
-  const transcript = (body.transcript ?? "").toString().trim();
-  if (!transcript) {
-    return NextResponse.json({ error: "transcript is required" }, { status: 400 });
-  }
-  const result = await runFlow(transcript);
-  return NextResponse.json(result);
 }

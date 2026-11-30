@@ -36,8 +36,8 @@ h3 { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: upp
 .mic { width: 76px; height: 76px; border-radius: 50%; border: 1px solid rgba(111,155,255,.5); cursor: pointer; font-size: 28px; background: rgba(111,155,255,.12); color: var(--text); transition: transform .15s, background .15s; box-shadow: 0 0 0 8px rgba(111,155,255,.05); }
 .mic:hover:not(:disabled) { transform: scale(1.04); background: rgba(111,155,255,.2); }
 .mic:disabled { opacity: .5; cursor: default; }
-.mic.listening { background: var(--red); border-color: var(--red); animation: pulse 1.2s infinite; }
-@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(244,124,124,.5);} 70% { box-shadow: 0 0 0 18px rgba(244,124,124,0);} 100% { box-shadow: 0 0 0 0 rgba(244,124,124,0);} }
+.mic.listening { background: #b42318; border-color: #b42318; animation: pulse 1.2s infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(180,35,24,.5);} 70% { box-shadow: 0 0 0 18px rgba(180,35,24,0);} 100% { box-shadow: 0 0 0 0 rgba(180,35,24,0);} }
 .wave { display: flex; gap: 4px; height: 24px; align-items: center; }
 .wave i { width: 3px; background: var(--accent); border-radius: 2px; animation: w .9s ease-in-out infinite; }
 .wave i:nth-child(2) { animation-delay: .15s; } .wave i:nth-child(3) { animation-delay: .3s; }

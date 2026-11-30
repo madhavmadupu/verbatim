@@ -72,6 +72,8 @@ export function postEntry(
   const posted: LedgerEntry = {
     idempotencyKey,
     ...entry,
+    // Never store NaN/Infinity as an amount.
+    amountInr: Number.isFinite(entry.amountInr) ? entry.amountInr : undefined,
     status: "posted",
     timestamp: new Date().toISOString(),
   };

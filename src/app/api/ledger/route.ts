@@ -15,5 +15,13 @@ export async function POST(req: NextRequest) {
   }
   // undoAll reverses every still-posted entry sharing the referenceId:
   // one entry for a single-flow approval, three for a full-cycle chain.
-  return NextResponse.json(undoAll(body.referenceId));
+  try {
+    return NextResponse.json(undoAll(body.referenceId));
+  } catch (e) {
+    console.error("[api/ledger] unexpected failure:", e);
+    return NextResponse.json(
+      { ok: false, error: `Ledger request failed: ${e instanceof Error ? e.message : "unexpected error"}` },
+      { status: 500 }
+    );
+  }
 }
