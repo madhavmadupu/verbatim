@@ -17,7 +17,7 @@ delete process.env.GEMINI_API_KEY;
 
 describe("labelFor", () => {
   it("gemini-text gives the Gemini label", () => {
-    expect(labelFor("gemini-text")).toBe("Gemini (gemini-2.5-flash)");
+    expect(labelFor("gemini-text")).toBe("Gemini (gemini-3.8-flash)");
   });
   it("demo-mock with a reason says Gemini was unavailable", () => {
     expect(labelFor("demo-mock", "timed out")).toBe("Demo engine — Gemini unavailable, on-device fallback");

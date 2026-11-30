@@ -1,18 +1,16 @@
 // Verbatim — Gemini adapter layer.
 // Two engines, one interface:
-//   * "gemini-text" — real Google Gemini API (gemini-2.5-flash) when
-//     GEMINI_API_KEY is set in the environment. Used for intent
-//     classification and drafting, with retrieved context injected.
+//   * "gemini-text" — real Google Gemini API when GEMINI_API_KEY is set:
+//     CLASSIFY_MODEL for intent classification, DRAFT_MODEL for drafting,
+//     with retrieved context injected.
 //   * "demo-mock"  — deterministic on-device engine used when no key is
 //     present. It performs the same tool calls (retrieval, rate
 //     comparison, drafting) with transparent rules. The UI always shows
 //     which engine is running; nothing is ever presented as Gemini
 //     output when it is mock output.
 //
-// The Gemini Live API (gemini-3.8-live) adapter lives in live.ts —
-// native speech-to-speech. It is wired behind GEMINI_LIVE_ENABLED and
-// requires a server-side key; the demo voice path uses the browser
-// Web Speech API + this text adapter.
+// live.ts holds a typed Gemini Live adapter that is NOT wired in; the demo
+// voice path uses the browser Web Speech API + this text adapter.
 
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
@@ -22,9 +20,13 @@ export function activeEngine(): Engine {
   return process.env.GEMINI_API_KEY ? "gemini-text" : "demo-mock";
 }
 
-export function engineLabel(): string {
+export const CLASSIFY_MODEL = "gemini-3.5-flash-lite";
+export const DRAFT_MODEL = "gemini-3.8-flash";
+
+/** Config-based label for the given call's model (not a live result; see liveProbe). */
+export function engineLabel(model: string = DRAFT_MODEL): string {
   return activeEngine() === "gemini-text"
-    ? "Gemini (gemini-2.5-flash)"
+    ? `Gemini (${model})`
     : "Demo engine — set GEMINI_API_KEY for live Gemini";
 }
 
@@ -48,15 +50,17 @@ export interface IntentResult {
   fallbackReason?: string;
 }
 
-const MODEL = "gemini-2.5-flash";
+// Classify runs at low thinking; drafting keeps the default. The SDK's types
+// predate thinkingConfig, so it is passed as a plain object.
+const CLASSIFY_CONFIG = { thinkingConfig: { thinkingLevel: "LOW" } };
 const CLASSIFY_TIMEOUT_MS = 15_000;
 const DRAFT_TIMEOUT_MS = 20_000;
 const RETRY_BACKOFF_MS = 400;
 const VALID_FLOWS: IntentResult["flow"][] = ["audit-check", "vendor-followup", "contracting", "full-cycle", "unknown"];
 
 /** Per-request label from the engine that actually ran. */
-export function labelFor(engine: Engine, fallbackReason?: string): string {
-  if (engine === "gemini-text") return "Gemini (gemini-2.5-flash)";
+export function labelFor(engine: Engine, fallbackReason?: string, model: string = DRAFT_MODEL): string {
+  if (engine === "gemini-text") return `Gemini (${model})`;
   return fallbackReason
     ? "Demo engine — Gemini unavailable, on-device fallback"
     : "Demo engine — set GEMINI_API_KEY for live Gemini";
@@ -64,7 +68,14 @@ export function labelFor(engine: Engine, fallbackReason?: string): string {
 
 /** One Gemini text call bounded by a hard deadline (abort signal + race), with
  *  a single retry on 429/5xx. Throws on timeout/failure; callers fall back. */
-async function generateText(gemini: GoogleGenerativeAI, prompt: string, timeoutMs: number, what: string): Promise<string> {
+async function generateText(
+  gemini: GoogleGenerativeAI,
+  model: string,
+  prompt: string,
+  timeoutMs: number,
+  what: string,
+  generationConfig?: object
+): Promise<string> {
   const ac = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
@@ -74,10 +85,11 @@ async function generateText(gemini: GoogleGenerativeAI, prompt: string, timeoutM
     }, timeoutMs);
   });
   const run = async (): Promise<string> => {
-    const model = gemini.getGenerativeModel({ model: MODEL });
+    // No temperature/top_k/top_p/penalties/candidate_count: model defaults only.
+    const m = gemini.getGenerativeModel({ model, generationConfig });
     for (let attempt = 0; ; attempt++) {
       try {
-        const res = await model.generateContent(prompt, { signal: ac.signal });
+        const res = await m.generateContent(prompt, { signal: ac.signal });
         return res.response.text();
       } catch (e) {
         const status = (e as { status?: number }).status;
@@ -264,7 +276,7 @@ Classify this spoken instruction into exactly one flow: audit-check, vendor-foll
 ${FLOW_DESCRIPTIONS}
 Instruction: "${transcript}"
 Reply with JSON only: {"flow": "...", "confidence": 0.0-1.0, "reason": "one short sentence"}`;
-      const raw = await generateText(gemini, prompt, CLASSIFY_TIMEOUT_MS, "classify");
+      const raw = await generateText(gemini, CLASSIFY_MODEL, prompt, CLASSIFY_TIMEOUT_MS, "classify", CLASSIFY_CONFIG);
       const parsed = JSON.parse(raw.replace(/```json|```/g, "").trim());
       if (
         !parsed ||
@@ -338,7 +350,7 @@ export async function draftWithGemini(
       email: `You are Verbatim, a vendor operations assistant. Draft a short, professional vendor follow-up email (max 150 words) from this grounded context. Include the invoice ID, amount, due date, and disputed amount if any. Do not invent names or figures. Context:\n${context}`,
       log: `You are Verbatim. Write a one-paragraph renewal log entry (max 80 words) from this grounded context, stating payment terms, renewal date and notice deadline. Context:\n${context}`,
     };
-    const text = (await generateText(gemini, prompts[kind], DRAFT_TIMEOUT_MS, "draft")).trim();
+    const text = (await generateText(gemini, DRAFT_MODEL, prompts[kind], DRAFT_TIMEOUT_MS, "draft")).trim();
     if (!text) throw new Error("empty draft");
     return { text, engine: "gemini-text" };
   } catch (e) {
@@ -346,4 +358,51 @@ export async function draftWithGemini(
     console.error("[gemini] draft failed, using deterministic draft:", fallbackReason);
     return { text: fallback, engine: "demo-mock", fallbackReason };
   }
+}
+
+// --- Live probe -------------------------------------------------------------
+// One 1-token call per pinned model, cached 60 s (failures too), so the header
+// badge reports what answered just now instead of what is configured.
+
+export interface ProbeResult {
+  ok: boolean;
+  label: string;
+  checkedAt: string;
+  models: { requested: string; answered?: string; answeredFrom?: "response.modelVersion" | "requested model ID"; error?: string }[];
+}
+
+const PROBE_TTL_MS = 60_000;
+const PROBE_TIMEOUT_MS = 8_000;
+let probeCache: { at: number; value: Promise<ProbeResult> } | null = null;
+
+async function probeModel(gemini: GoogleGenerativeAI, requested: string, generationConfig: object) {
+  try {
+    const m = gemini.getGenerativeModel({ model: requested, generationConfig: { ...generationConfig, maxOutputTokens: 1 } });
+    const res = await m.generateContent("ping", { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    // SDK 0.24 does not type modelVersion; use it when the raw response carries it.
+    const mv = (res.response as { modelVersion?: string }).modelVersion;
+    return { requested, answered: mv ?? requested, answeredFrom: mv ? ("response.modelVersion" as const) : ("requested model ID" as const) };
+  } catch (e) {
+    const status = (e as { status?: number }).status;
+    const msg = e instanceof Error ? e.message : String(e);
+    return { requested, error: `${status ? `HTTP ${status}: ` : ""}${msg}`.slice(0, 160) };
+  }
+}
+
+export function liveProbe(): Promise<ProbeResult> {
+  if (probeCache && Date.now() - probeCache.at < PROBE_TTL_MS) return probeCache.value;
+  const gemini = getClient();
+  const value: Promise<ProbeResult> = !gemini
+    ? Promise.resolve({ ok: false, label: labelFor("demo-mock"), checkedAt: new Date().toISOString(), models: [] })
+    : Promise.all([probeModel(gemini, CLASSIFY_MODEL, CLASSIFY_CONFIG), probeModel(gemini, DRAFT_MODEL, {})]).then((models) => {
+        const ok = models.every((m) => !m.error);
+        return {
+          ok,
+          label: ok ? `Gemini (${models.map((m) => m.answered).join(" + ")})` : labelFor("demo-mock", "probe failed"),
+          checkedAt: new Date().toISOString(),
+          models,
+        };
+      });
+  probeCache = { at: Date.now(), value };
+  return value;
 }

@@ -1,14 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runFlow, executeApproval } from "../../../lib/flows";
-import { engineLabel } from "../../../lib/gemini";
+import { liveProbe } from "../../../lib/gemini";
 
 export async function GET() {
+  const probe = await liveProbe();
   return NextResponse.json({
     product: "Verbatim — Spoken. Verified. On record.",
-    engine: engineLabel(),
-    liveModel: "gemini-3.8-live (adapter ready; enable with GEMINI_API_KEY + GEMINI_LIVE_ENABLED=true on Cloud Run)",
+    engine: probe.label,
+    probe,
+    liveModel: "gemini-3.8-live (typed adapter only, not wired in: no WebSocket, no /api/live route)",
     flows: ["audit-check", "vendor-followup", "contracting", "full-cycle"],
-    mode: process.env.GEMINI_API_KEY ? "gemini" : "demo",
+    mode: probe.ok ? "gemini" : "demo",
   });
 }
 

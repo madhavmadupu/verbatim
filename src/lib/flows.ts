@@ -13,7 +13,7 @@ import {
   parseInvoiceMeta,
   Citation,
 } from "./corpus";
-import { classifyIntent, draftWithGemini, activeEngine, engineLabel, labelFor, Engine } from "./gemini";
+import { classifyIntent, draftWithGemini, labelFor, CLASSIFY_MODEL, Engine, IntentResult } from "./gemini";
 import { logEntry, nextRef } from "./audit";
 import { runFullCycle, executeFullCycleApproval } from "./orchestration";
 import { postEntry } from "./ledger";
@@ -110,7 +110,8 @@ function notFoundResult(
   transcript: string,
   sessionId: string,
   referenceId: string,
-  started: number
+  started: number,
+  intent: IntentResult
 ): AgentResult {
   const summary = `${missing.join(" and ")} ${missing.length > 1 ? "were" : "was"} not found in the demo corpus. Nothing was checked, and no action is waiting for approval.`;
   logEntry({
@@ -139,8 +140,8 @@ function notFoundResult(
     requiresApproval: false,
     approvalNote: "",
     latencyMs: Date.now() - started,
-    engine: activeEngine(),
-    engineLabel: engineLabel(),
+    engine: intent.engine ?? "demo-mock",
+    engineLabel: labelFor(intent.engine ?? "demo-mock", intent.fallbackReason, CLASSIFY_MODEL),
     voiceConfirmation: "",
   };
 }
@@ -169,8 +170,8 @@ export async function runFlow(transcript: string): Promise<AgentResult> {
       requiresApproval: false,
       approvalNote: "",
       latencyMs: Date.now() - started,
-      engine: activeEngine(),
-      engineLabel: engineLabel(),
+      engine: intent.engine ?? "demo-mock",
+      engineLabel: labelFor(intent.engine ?? "demo-mock", intent.fallbackReason, CLASSIFY_MODEL),
       voiceConfirmation: "",
     };
   }
@@ -191,7 +192,7 @@ export async function runFlow(transcript: string): Promise<AgentResult> {
   const missing: string[] = [];
   if (flow !== "contracting" && intent.invoiceId && !getDoc(intent.invoiceId).text) missing.push(`Invoice ${intent.invoiceId}`);
   if (intent.contractId && !getDoc(intent.contractId).text) missing.push(`Contract ${intent.contractId}`);
-  if (missing.length) return notFoundResult(flow, missing, transcript, sessionId, referenceId, started);
+  if (missing.length) return notFoundResult(flow, missing, transcript, sessionId, referenceId, started, intent);
 
   let result: AgentResult;
   if (flow === "audit-check") result = await runAuditCheck(transcript, invoiceId, contractId, sessionId, referenceId, started);

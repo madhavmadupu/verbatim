@@ -3,18 +3,13 @@
 // Model pinned to gemini-3.8-live per the hackathon research (older Live
 // models were retired 17 Nov 2026). Server-to-server auth only.
 //
-// STATUS: implemented as a typed adapter with the same tool declarations
-// the text engine uses (lookup_invoice, lookup_contract, flag_discrepancy,
-// draft_vendor_email, log_audit_finding, search_policy_docs). It is NOT
-// wired into the demo voice path yet — the demo uses the browser
-// Web Speech API for mic input + the text Gemini adapter, because Live
-// needs a server-side key and a persistent WebSocket session that the
-// current demo host (Vercel serverless) cannot hold open.
-//
-// To enable: set GEMINI_API_KEY and GEMINI_LIVE_ENABLED=true, deploy the
-// backend on Cloud Run (long-lived WebSocket), and point the voice
-// console at /api/live. The function declarations below are the contract
-// the Live session uses — the same tools the demo engine already calls.
+// STATUS: NOT live. This is a typed adapter holding function declarations
+// only: no WebSocket, no /api/live route, and nothing reads
+// GEMINI_LIVE_ENABLED. The declared tool names do not exist in the demo
+// engine. The demo voice path uses the browser Web Speech API for mic input
+// plus the text Gemini adapter in gemini.ts. A real Live session would need
+// a persistent WebSocket, which Vercel serverless cannot hold open, so it
+// would have to run elsewhere (for example Cloud Run).
 
 export const LIVE_MODEL = "gemini-3.8-live";
 
