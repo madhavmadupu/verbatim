@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  esbuild: { jsx: "automatic" }, // tests render page.tsx (tsconfig keeps jsx: preserve for Next)
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],

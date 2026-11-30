@@ -123,7 +123,7 @@ export default function Home() {
     rec.onerror = (ev: any) => {
       setListening(false);
       if (["not-allowed", "service-not-allowed", "audio-capture"].includes(ev?.error)) {
-        setError("Microphone unavailable — permission denied or no mic. Type the instruction or use an example instead.");
+        setError("Microphone unavailable (permission denied or no mic). Type your command in the console above or use an example instead.");
       }
     };
     recogRef.current = rec;
@@ -206,11 +206,22 @@ export default function Home() {
           {listening ? "■" : "🎙"}
         </button>
         <div className="sub">
-          {listening ? "Listening… speak now (English, Hindi or Hinglish)" : speechSupported ? "Tap the mic and speak, or type below" : "Mic input needs Chrome — type below or use an example"}
+          {listening ? "Listening… speak now (English, Hindi or Hinglish)" : speechSupported ? "Tap the mic and speak, or type your command below" : "Mic input needs Chrome. Type your command below or use an example"}
         </div>
-        <div className="transcript">
-          {transcript ? <span>“{transcript}”</span> : <span className="hint">Live transcript appears here…</span>}
-        </div>
+        <textarea
+          className="transcript"
+          value={transcript}
+          rows={2}
+          aria-label="Instruction (type or speak; Enter to run, Shift+Enter for a new line)"
+          placeholder="Type a command in English, Hindi or Hinglish, or tap the mic. Press Enter to run."
+          onChange={(e) => setTranscript(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              if (!busy) runInstruction(transcript);
+            }
+          }}
+        />
         <div className="row">
           <select value={lang} onChange={(e) => setLang(e.target.value)} aria-label="Recognition language">
             <option value="en-IN">English (India)</option>
