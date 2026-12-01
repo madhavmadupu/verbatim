@@ -32,7 +32,7 @@ export function engineLabel(model: string = DRAFT_MODEL): string {
 
 let client: GoogleGenerativeAI | null = null;
 
-function getClient(): GoogleGenerativeAI | null {
+export function getClient(): GoogleGenerativeAI | null {
   if (!process.env.GEMINI_API_KEY) return null;
   if (!client) client = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
   return client;
