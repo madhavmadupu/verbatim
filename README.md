@@ -47,6 +47,25 @@ original entry is kept and marked `reversed`, and a new reversal entry is
 posted to the audit trail, nothing is ever silently deleted. Undoing a
 full-cycle approval reverses all three of its entries.
 
+## Known limits: demo state on serverless
+
+Pending approvals, the ledger and the audit trail are held per server instance.
+On Vercel (read-only filesystem) they live in that instance's memory, so they
+do not persist across redeploys, and a request that lands on a different or
+freshly started instance will not see them. After a cold start an approval can
+fail with "No pending action found for that reference ID" and may need a retry: run the instruction again,
+then approve. Locally the ledger and audit trail are file-backed JSON. A shared
+store is not built yet.
+
+## Gemini daily cap
+
+Each server instance allows a limited number of Gemini-backed steps (classify,
+draft, tool loop) per UTC day: `GEMINI_DAILY_CAP`, default 300, `0` turns Gemini
+off. Past the cap, requests use the on-device demo engine and the result is
+labelled "Demo engine, daily Gemini cap reached, on-device fallback", never as
+Gemini output. The counter is in memory, so it resets on a cold start; it is a
+guard rail, not a hard global limit.
+
 ## Noisy Hindi / Hinglish voice handling
 
 The voice console accepts Hinglish commands (try the "Hinglish command"

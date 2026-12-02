@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { runFlow, executeApproval } from "../../../lib/flows";
 import { liveProbe } from "../../../lib/gemini";
 
+// Worst case is about 55 s (full-cycle: classify + tool loop + drafts, each with its own timeout), so
+// a slow Gemini call ends in a labelled demo fallback before the platform kills the function.
+// 60 s is the Vercel Hobby ceiling.
+export const maxDuration = 60;
+
 export async function GET() {
   const probe = await liveProbe();
   return NextResponse.json({

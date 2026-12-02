@@ -14,7 +14,7 @@
 
 import { getDoc, retrieve, parseInvoiceMeta, parseRateCard, Citation } from "./corpus";
 import { logEntry } from "./audit";
-import { labelFor, getClient, DRAFT_MODEL } from "./gemini";
+import { labelFor, geminiAvailable, DRAFT_MODEL } from "./gemini";
 import { runToolLoop, Tool } from "./agent-loop";
 import {
   VendorFollowupData,
@@ -232,7 +232,7 @@ export async function runFullCycle(
   };
 
   let loopNote = "";
-  if (getClient()) {
+  if (geminiAvailable()) {
     try {
       const trace = await runToolLoop(
         `You are the planner for Verbatim, a finance-ops audit agent. Use the tools to complete a full-cycle review of invoice ${invoiceId} against contract ${contractId}: audit it, check whether the vendor needs a follow-up, and check the contract renewal. Choose the tools and their order yourself. Every amount comes from tool results; never calculate or invent figures. You cannot post or approve anything: a human approves afterwards. When the review is complete, reply with one short sentence.`,

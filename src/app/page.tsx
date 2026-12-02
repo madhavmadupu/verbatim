@@ -16,6 +16,11 @@ interface AgentResult {
 interface AuditEntry {
   referenceId: string; timestamp: string; sessionId: string; actor: string;
   action: string; flow: string; detail: string; decision?: string; amountInr?: number;
+  transcript?: string; citations?: string[];
+}
+interface LedgerRow {
+  referenceId: string; type: string; amountInr?: number; status: "posted" | "reversed";
+  reversalOf?: string; timestamp: string;
 }
 
 const EXAMPLES = [
@@ -43,6 +48,7 @@ export default function Home() {
   const [approvedRef, setApprovedRef] = useState("");
   const [undoMsg, setUndoMsg] = useState("");
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [ledger, setLedger] = useState<LedgerRow[]>([]);
   const [spoken, setSpoken] = useState(false);
   const recogRef = useRef<any>(null);
   const resultHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -61,12 +67,21 @@ export default function Home() {
     } catch { /* ignore */ }
   }, []);
 
+  const loadLedger = useCallback(async () => {
+    try {
+      const r = await fetch("/api/ledger");
+      const j = await r.json();
+      setLedger(j.entries ?? []);
+    } catch { /* ignore */ }
+  }, []);
+
   useEffect(() => {
     fetch("/api/agent").then((r) => r.json()).then((j) => setEngine(j.engine)).catch(() => setEngine("demo"));
     loadAudit();
+    loadLedger();
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SR) setSpeechSupported(false);
-  }, [loadAudit]);
+  }, [loadAudit, loadLedger]);
 
   const speak = useCallback((text: string) => {
     if (!("speechSynthesis" in window) || !text) return;
@@ -153,38 +168,39 @@ export default function Home() {
       setSpoken(true);
       if (decision !== "rejected") setApprovedRef(result.referenceId);
       loadAudit();
+      loadLedger();
     } catch {
       setError("Approval failed. Please try again.");
     } finally {
       setBusy(false);
     }
-  }, [result, editedText, speak, loadAudit]);
+  }, [result, editedText, speak, loadAudit, loadLedger]);
 
-  const undoApproved = useCallback(async () => {
-    if (!approvedRef) return;
+  const undoRef = useCallback(async (ref: string) => {
     setBusy(true);
     try {
       const r = await fetch("/api/ledger", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "undo", referenceId: approvedRef }),
+        body: JSON.stringify({ action: "undo", referenceId: ref }),
       });
       const j = await r.json();
       if (j.ok) {
         const reversals = j.reversals ?? (j.reversal ? [j.reversal] : []);
         const refs = reversals.map((x: any) => x.referenceId).join(", ");
         setUndoMsg(`Undone. Reversal${reversals.length === 1 ? "" : "s"} ${refs} posted. The original entr${reversals.length === 1 ? "y is" : "ies are"} kept in the ledger, marked reversed; nothing was silently deleted.`);
-        setApprovedRef("");
+        if (ref === approvedRef) setApprovedRef("");
       } else {
         setUndoMsg(j.reason || "Undo failed.");
       }
       loadAudit();
+      loadLedger();
     } catch {
       setUndoMsg("Undo failed: could not reach the ledger.");
     } finally {
       setBusy(false);
     }
-  }, [approvedRef, loadAudit]);
+  }, [approvedRef, loadAudit, loadLedger]);
 
   return (
     <div className="wrap">
@@ -313,7 +329,7 @@ export default function Home() {
               {spoken && <div className="more">🔊 Spoken back by voice with the reference ID.</div>}
               {approvedRef && (
                 <div className="row">
-                  <button className="btn" disabled={busy} onClick={undoApproved}>↩ Undo this ledger entry</button>
+                  <button className="btn" disabled={busy} onClick={() => undoRef(approvedRef)}>↩ Undo this ledger entry</button>
                   <span className="sub">Undo posts a reversal. The original stays on record.</span>
                 </div>
               )}
@@ -322,6 +338,42 @@ export default function Home() {
           )}
         </>
       )}
+
+      <div className="panel">
+        <h2>Ledger</h2>
+        <p className="sub" style={{ marginBottom: 14 }}>
+          Approved actions post here once per idempotency key. Undo reverses every posted entry under that reference and adds a reversal entry; nothing is deleted.
+          State is per server instance on serverless, so it can reset on a cold start.
+        </p>
+        <div className="row start" style={{ marginBottom: 12 }}>
+          <button className="btn" onClick={loadLedger}>↻ Refresh</button>
+        </div>
+        {undoMsg && !confirmation && <p className="sub" style={{ marginBottom: 12 }} aria-live="polite">{undoMsg}</p>}
+        {ledger.length === 0 ? (
+          <p className="sub">No ledger entries yet. Approve a result above to post one.</p>
+        ) : (
+          <div className="tablewrap">
+            <table>
+              <thead><tr><th>Reference</th><th>Type</th><th>Amount</th><th>Status</th><th></th></tr></thead>
+              <tbody>
+                {ledger.slice(0, 25).map((l, i) => (
+                  <tr key={i}>
+                    <td><span className="ref">{l.referenceId}</span></td>
+                    <td>{l.type}{l.reversalOf ? ` of ${l.reversalOf}` : ""}</td>
+                    <td>{inr(l.amountInr)}</td>
+                    <td>{l.status}</td>
+                    <td>
+                      {l.status === "posted" && l.type !== "reversal" && (
+                        <button className="btn" disabled={busy} onClick={() => undoRef(l.referenceId)} aria-label={`Undo ${l.referenceId}`}>↩ Undo</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       <div className="panel">
         <h2>Audit trail</h2>
@@ -345,7 +397,16 @@ export default function Home() {
                     <td>{new Date(a.timestamp).toLocaleString("en-IN")}</td>
                     <td>{a.actor}{a.decision ? ` · ${a.decision}` : ""}</td>
                     <td>{a.action}{a.amountInr != null ? ` · ${inr(a.amountInr)}` : ""}</td>
-                    <td>{a.detail}</td>
+                    <td>
+                      {a.detail}
+                      {(a.transcript || a.citations?.length) && (
+                        <details>
+                          <summary>Transcript and citations</summary>
+                          {a.transcript && <div>Said: “{a.transcript}”</div>}
+                          {a.citations?.length ? <div>Cited: {a.citations.join("; ")}</div> : null}
+                        </details>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
