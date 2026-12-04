@@ -36,6 +36,9 @@ transcript, citation and approval decision is written to the **audit trail**
 with a reference ID (exportable as CSV). The agent confirms completed work
 back by voice with the reference ID.
 
+The approval gate is a **product control** (a human decides before anything is
+recorded), not access control. Access to the API is covered separately below.
+
 ## Transactional safety, idempotent ledger + undo
 
 Approved actions are posted to an **idempotent ledger** (`src/lib/ledger.ts`,
@@ -56,6 +59,26 @@ freshly started instance will not see them. After a cold start an approval can
 fail with "No pending action found for that reference ID" and may need a retry: run the instruction again,
 then approve. Locally the ledger and audit trail are file-backed JSON. A shared
 store is not built yet.
+
+## Access guards
+
+- **Per-approval tokens (always on).** Each pending result carries a random
+  `approvalToken`. Approve, edit and reject (`POST /api/agent`, `action: "approve"`)
+  fail with 403 unless the matching token is sent, so a guessed `VRB-...`
+  reference ID is not enough. The UI sends the token automatically. Undo acts on
+  already posted ledger entries, not a pending result, so it takes no token.
+- **Per-IP rate limit (always on).** `/api/agent` allows 30 requests per minute
+  per IP and then answers 429 with a `Retry-After` header. Counters are per
+  server instance, like the Gemini cap.
+- **Demo passphrase (optional).** Set `VERBATIM_DEMO_KEY` and every API route
+  requires it in an `x-verbatim-key` header (constant-time compare, 401
+  otherwise). The UI asks for it once per tab and sends it on each request.
+  Leave it unset and no passphrase is needed anywhere. The page itself stays
+  public; only the API is protected.
+
+```bash
+curl -H "x-verbatim-key: $VERBATIM_DEMO_KEY" https://<host>/api/ledger
+```
 
 ## Gemini daily cap
 

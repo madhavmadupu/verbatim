@@ -6,7 +6,7 @@ interface Citation { docId: string; docTitle: string; section: string; excerpt: 
 interface Finding { title: string; detail: string; amountInr?: number; citation: Citation }
 interface PlanStep { label: string; status: string; detail?: string }
 interface AgentResult {
-  referenceId: string; sessionId: string; flow: string; flowLabel: string;
+  referenceId: string; approvalToken?: string; sessionId: string; flow: string; flowLabel: string;
   transcript: string; plan: PlanStep[]; summary: string; findings: Finding[];
   draft: { kind: string; subject?: string; body: string };
   citations: Citation[]; requiresApproval: boolean; approvalNote: string;
@@ -32,6 +32,20 @@ const EXAMPLES = [
 ];
 
 const inr = (n?: number) => (n == null ? "" : "₹" + n.toLocaleString("en-IN"));
+
+// fetch that sends the demo passphrase (only asked for when the server says it is required, once per tab).
+let askKey: Promise<string | null> | null = null;
+async function api(url: string, init?: RequestInit): Promise<Response> {
+  const send = () =>
+    fetch(url, { ...init, headers: { ...init?.headers, "x-verbatim-key": sessionStorage.getItem("verbatim-key") ?? "" } });
+  const r = await send();
+  if (r.status !== 401) return r;
+  askKey ??= Promise.resolve(window.prompt("This demo is passphrase protected. Enter the demo passphrase:"));
+  const key = await askKey;
+  askKey = null;
+  if (key) sessionStorage.setItem("verbatim-key", key);
+  return key ? send() : r;
+}
 
 export default function Home() {
   const [engine, setEngine] = useState("loading…");
@@ -61,7 +75,7 @@ export default function Home() {
 
   const loadAudit = useCallback(async () => {
     try {
-      const r = await fetch("/api/audit");
+      const r = await api("/api/audit");
       const j = await r.json();
       setAudit(j.entries ?? []);
     } catch { /* ignore */ }
@@ -69,14 +83,14 @@ export default function Home() {
 
   const loadLedger = useCallback(async () => {
     try {
-      const r = await fetch("/api/ledger");
+      const r = await api("/api/ledger");
       const j = await r.json();
       setLedger(j.entries ?? []);
     } catch { /* ignore */ }
   }, []);
 
   useEffect(() => {
-    fetch("/api/agent").then((r) => r.json()).then((j) => setEngine(j.engine)).catch(() => setEngine("demo"));
+    api("/api/agent").then((r) => r.json()).then((j) => setEngine(j.engine)).catch(() => setEngine("demo"));
     loadAudit();
     loadLedger();
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
@@ -98,7 +112,7 @@ export default function Home() {
     setApprovedRef(""); setUndoMsg("");
     setTranscript(text);
     try {
-      const r = await fetch("/api/agent", {
+      const r = await api("/api/agent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ transcript: text }),
@@ -153,10 +167,10 @@ export default function Home() {
     if (!result) return;
     setBusy(true); setError("");
     try {
-      const r = await fetch("/api/agent", {
+      const r = await api("/api/agent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "approve", referenceId: result.referenceId, decision, editedText: decision === "edited" ? editedText : undefined }),
+        body: JSON.stringify({ action: "approve", referenceId: result.referenceId, approvalToken: result.approvalToken, decision, editedText: decision === "edited" ? editedText : undefined }),
       });
       const j = await r.json().catch(() => null);
       if (!r.ok || !j?.ok) {
@@ -176,10 +190,24 @@ export default function Home() {
     }
   }, [result, editedText, speak, loadAudit, loadLedger]);
 
+  const exportCsv = useCallback(async () => {
+    try {
+      const r = await api("/api/audit?format=csv");
+      if (!r.ok) throw new Error();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(await r.blob());
+      a.download = "verbatim-audit-trail.csv";
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch {
+      setError("CSV export failed. Please try again.");
+    }
+  }, []);
+
   const undoRef = useCallback(async (ref: string) => {
     setBusy(true);
     try {
-      const r = await fetch("/api/ledger", {
+      const r = await api("/api/ledger", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "undo", referenceId: ref }),
@@ -382,7 +410,7 @@ export default function Home() {
         </p>
         <div className="row start" style={{ marginBottom: 12 }}>
           <button className="btn" onClick={loadAudit}>↻ Refresh</button>
-          <a className="btn" href="/api/audit?format=csv" download>⬇ Export CSV</a>
+          <button className="btn" onClick={exportCsv}>⬇ Export CSV</button>
         </div>
         {audit.length === 0 ? (
           <p className="sub">No entries yet. Run an instruction above.</p>

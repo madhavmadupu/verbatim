@@ -5,6 +5,8 @@
 //               -> Approval gate (human) -> Audit trail
 // Nothing that changes money or vendor status executes before approval.
 
+import { randomUUID } from "crypto";
+import { safeEqual } from "./guard";
 import {
   retrieve,
   getDoc,
@@ -57,6 +59,8 @@ export interface AgentResult {
   assumedIds?: string[];
   /** Vendor follow-up threshold met (full-cycle only); false skips the email action. */
   followupTriggered?: boolean;
+  /** Random per-result token, required to decide this pending result. Not a login: it stops guessed reference IDs. */
+  approvalToken?: string;
 }
 
 // Pending approvals live in memory, keyed by referenceId.
@@ -64,6 +68,11 @@ const pending = new Map<string, AgentResult>();
 
 export function getPending(referenceId: string): AgentResult | undefined {
   return pending.get(referenceId);
+}
+
+export function approvalTokenOk(referenceId: string, token: unknown): boolean {
+  const expected = pending.get(referenceId)?.approvalToken;
+  return !!expected && typeof token === "string" && safeEqual(token, expected);
 }
 
 const FLOW_LABELS: Record<FlowId, string> = {
@@ -212,7 +221,10 @@ export async function runFlow(transcript: string): Promise<AgentResult> {
     flow === "contracting" && !intent.contractId ? contractId : "",
   ].filter(Boolean);
   if (assumed.length) result.assumedIds = assumed;
-  if (!(flow === "full-cycle" && !result.requiresApproval)) pending.set(referenceId, result);
+  if (!(flow === "full-cycle" && !result.requiresApproval)) {
+    result.approvalToken = randomUUID();
+    pending.set(referenceId, result);
+  }
   // runFullCycle already logs its own flow_executed_pending_approval entry
   // (plus one entry per tool call); logging it again here would double it.
   if (flow !== "full-cycle") {
