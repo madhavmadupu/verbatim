@@ -13,6 +13,7 @@
 // voice path uses the browser Web Speech API + this text adapter.
 
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { CAP_REASON, capReached, takeGeminiStep } from "./cap";
 
 export type Engine = "gemini-text" | "demo-mock";
 
@@ -32,8 +33,14 @@ export function engineLabel(model: string = DRAFT_MODEL): string {
 
 let client: GoogleGenerativeAI | null = null;
 
-function getClient(): GoogleGenerativeAI | null {
-  if (!process.env.GEMINI_API_KEY) return null;
+/** True when a key is set and today's cap still has room (does not count a step). */
+export function geminiAvailable(): boolean {
+  return !!process.env.GEMINI_API_KEY && !capReached();
+}
+
+/** The client for one Gemini-backed step; null with no key or once the daily cap is reached (callers use the demo engine). */
+export function getClient(): GoogleGenerativeAI | null {
+  if (!process.env.GEMINI_API_KEY || !takeGeminiStep()) return null;
   if (!client) client = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
   return client;
 }
@@ -61,6 +68,7 @@ const VALID_FLOWS: IntentResult["flow"][] = ["audit-check", "vendor-followup", "
 /** Per-request label from the engine that actually ran. */
 export function labelFor(engine: Engine, fallbackReason?: string, model: string = DRAFT_MODEL): string {
   if (engine === "gemini-text") return `Gemini (${model})`;
+  if (fallbackReason === CAP_REASON) return "Demo engine, daily Gemini cap reached, on-device fallback";
   return fallbackReason
     ? "Demo engine, Gemini unavailable, on-device fallback"
     : "Demo engine, set GEMINI_API_KEY for live Gemini";
@@ -269,6 +277,7 @@ export async function classifyIntent(transcript: string): Promise<IntentResult> 
 
   let fallbackReason: string | undefined;
   const gemini = getClient();
+  if (!gemini && process.env.GEMINI_API_KEY) fallbackReason = CAP_REASON;
   if (gemini) {
     try {
       const prompt = `You are the intent classifier for Verbatim, a voice-first audit and vendor operations agent.
@@ -343,7 +352,9 @@ export async function draftWithGemini(
   fallback: string
 ): Promise<{ text: string; engine: Engine; fallbackReason?: string }> {
   const gemini = getClient();
-  if (!gemini) return { text: fallback, engine: "demo-mock" };
+  if (!gemini) {
+    return { text: fallback, engine: "demo-mock", fallbackReason: process.env.GEMINI_API_KEY ? CAP_REASON : undefined };
+  }
   try {
     const prompts: Record<string, string> = {
       finding: `You are Verbatim, an audit assistant. Write a concise audit finding (max 120 words) from this grounded context. State only facts present in the context, with amounts. Context:\n${context}`,
@@ -393,7 +404,7 @@ export function liveProbe(): Promise<ProbeResult> {
   if (probeCache && Date.now() - probeCache.at < PROBE_TTL_MS) return probeCache.value;
   const gemini = getClient();
   const value: Promise<ProbeResult> = !gemini
-    ? Promise.resolve({ ok: false, label: labelFor("demo-mock"), checkedAt: new Date().toISOString(), models: [] })
+    ? Promise.resolve({ ok: false, label: labelFor("demo-mock", process.env.GEMINI_API_KEY ? CAP_REASON : undefined), checkedAt: new Date().toISOString(), models: [] })
     : Promise.all([probeModel(gemini, CLASSIFY_MODEL, CLASSIFY_CONFIG), probeModel(gemini, DRAFT_MODEL, {})]).then((models) => {
         const ok = models.every((m) => !m.error);
         return {

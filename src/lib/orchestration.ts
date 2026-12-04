@@ -3,6 +3,8 @@
 //   (1) audit check on the invoice vs the contract (rate comparison +
 //       duplicate detection), (2) vendor follow-up email draft,
 //   (3) contract renewal check.
+// With a Gemini key, Gemini chooses the tools and their order (agent-loop.ts);
+// any step it does not complete runs in the fixed order above.
 // Nothing executes before one human approval: approving executes the
 // whole chain (payment hold + vendor email + renewal log); rejecting
 // executes nothing. Reuses the coordinator's helpers from flows.ts;
@@ -10,9 +12,10 @@
 // documents via computeAuditFindings / buildVendorFollowupDraft /
 // buildContractingDraft.
 
-import { getDoc, retrieve, parseInvoiceMeta, Citation } from "./corpus";
+import { getDoc, retrieve, parseInvoiceMeta, parseRateCard, Citation } from "./corpus";
 import { logEntry } from "./audit";
-import { labelFor } from "./gemini";
+import { labelFor, geminiAvailable, DRAFT_MODEL } from "./gemini";
+import { runToolLoop, Tool } from "./agent-loop";
 import {
   VendorFollowupData,
   ContractingData,
@@ -77,22 +80,39 @@ export async function runFullCycle(
     });
   };
 
-  // --- Step 1: audit check (rate comparison + duplicate detection) ---
+  // Each step runs at most once (a repeat call returns the first result) and
+  // sets shared state only on success. Gemini calls the steps as tools; any
+  // step it did not complete runs afterwards in the fixed order.
+  const results = new Map<string, unknown>();
+  const step = (key: string, fn: () => Promise<object>) => async () => {
+    if (!results.has(key)) results.set(key, await fn());
+    return results.get(key) as object;
+  };
+  const cites = (cs: Citation[]) => cs.map((c) => `${c.docId} §${c.section}`);
+
   let auditCitations: Citation[] = [];
   let auditFindings: Finding[] = [];
   let disputed = 0;
   let invoiceTotal = 0;
-  try {
+  let vendorData: VendorFollowupData | undefined;
+  let contractingData: ContractingData | undefined;
+  const searchCitations: Citation[] = [];
+
+  // Step 1: audit check (rate comparison + duplicate detection)
+  const audit = step("audit", async () => {
     const invoice = getDoc(invoiceId);
     const contract = getDoc(contractId);
-    auditCitations = retrieve(
+    const citations = retrieve(
       `invoice ${invoiceId} contract ${contractId} rate card mismatch duplicate audit check`,
       [invoiceId, contractId, "POL-AUD-02"],
       5
     );
-    auditFindings = computeAuditFindings(invoice.text, contract.text, invoiceId, contractId, auditCitations);
-    disputed = auditFindings.reduce((s, f) => s + (f.amountInr ?? 0), 0);
+    const findings = computeAuditFindings(invoice.text, contract.text, invoiceId, contractId, citations);
+    const total = findings.reduce((s, f) => s + (f.amountInr ?? 0), 0);
     const meta = parseInvoiceMeta(invoice.text);
+    auditCitations = citations;
+    auditFindings = findings;
+    disputed = total;
     invoiceTotal = parseInt((meta["Invoice total"] ?? "0").replace(/[^0-9]/g, ""), 10) || 0;
 
     logEntry({
@@ -102,21 +122,22 @@ export async function runFullCycle(
       action: "tool_audit_check",
       flow: "full-cycle",
       transcript,
-      citations: auditCitations.map((c) => `${c.docId} §${c.section}`),
-      detail: `Audit check on ${invoiceId} vs ${contractId} found ${auditFindings.length} finding(s) totalling ${inr(disputed)} in dispute.`,
-      amountInr: disputed || undefined,
+      citations: cites(citations),
+      detail: `Audit check on ${invoiceId} vs ${contractId} found ${findings.length} finding(s) totalling ${inr(total)} in dispute.`,
+      amountInr: total || undefined,
     });
-  } catch (e) {
-    auditCitations = [];
-    auditFindings = [];
-    failStep("tool_audit_check", "audit check", e);
-  }
-  const payable = invoiceTotal - disputed;
+    return {
+      findings: findings.map((f) => ({ title: f.title, detail: f.detail, amountInr: f.amountInr, citation: cites([f.citation])[0] })),
+      totalDisputedInr: total,
+      invoiceTotalInr: invoiceTotal,
+      correctPayableInr: invoiceTotal - total,
+    };
+  });
 
-  // --- Step 2: vendor follow-up email draft ---
-  let vendorData: VendorFollowupData | undefined;
-  try {
-    vendorData = await buildVendorFollowupDraft(invoiceId, contractId, referenceId);
+  // Step 2: vendor follow-up email draft
+  const vendor = step("vendor", async () => {
+    const data = await buildVendorFollowupDraft(invoiceId, contractId, referenceId);
+    vendorData = data;
     logEntry({
       referenceId,
       sessionId,
@@ -124,19 +145,25 @@ export async function runFullCycle(
       action: "tool_vendor_followup",
       flow: "full-cycle",
       transcript,
-      citations: vendorData.citations.map((c) => `${c.docId} §${c.section}`),
-      detail: `Vendor follow-up drafted for ${invoiceId}: ${vendorData.overdueDays} days overdue (due ${vendorData.dueDate}, ${vendorData.total}); ${inr(vendorData.disputed)} in dispute.`,
-      amountInr: vendorData.disputed || undefined,
+      citations: cites(data.citations),
+      detail: `Vendor follow-up drafted for ${invoiceId}: ${data.overdueDays} days overdue (due ${data.dueDate}, ${data.total}); ${inr(data.disputed)} in dispute.`,
+      amountInr: data.disputed || undefined,
     });
-  } catch (e) {
-    vendorData = undefined;
-    failStep("tool_vendor_followup", "vendor follow-up", e);
-  }
+    return {
+      followupTriggered: data.trigger,
+      overdueDays: data.overdueDays,
+      dueDate: data.dueDate,
+      total: data.total,
+      disputedInr: data.disputed,
+      emailSubject: data.draft.subject,
+      citations: cites(data.citations),
+    };
+  });
 
-  // --- Step 3: contract renewal check ---
-  let contractingData: ContractingData | undefined;
-  try {
-    contractingData = await buildContractingDraft(contractId, referenceId);
+  // Step 3: contract renewal check
+  const contract = step("contract", async () => {
+    const data = await buildContractingDraft(contractId, referenceId);
+    contractingData = data;
     logEntry({
       referenceId,
       sessionId,
@@ -144,13 +171,116 @@ export async function runFullCycle(
       action: "tool_contract_check",
       flow: "full-cycle",
       transcript,
-      citations: contractingData.citations.map((c) => `${c.docId} §${c.section}`),
-      detail: `Contract ${contractId}: payment terms ${contractingData.terms}; renewal ${contractingData.renewal}; notice deadline ${contractingData.notice}.`,
+      citations: cites(data.citations),
+      detail: `Contract ${contractId}: payment terms ${data.terms}; renewal ${data.renewal}; notice deadline ${data.notice}.`,
     });
-  } catch (e) {
-    contractingData = undefined;
-    failStep("tool_contract_check", "contract check", e);
+    return { paymentTerms: data.terms, renewalDate: data.renewal, noticeDeadline: data.notice, citations: cites(data.citations) };
+  });
+
+  // --- Gemini plans: it picks the tools and their order ---
+  const scope = (a: Record<string, string>) => {
+    if (a.invoiceId !== undefined && a.invoiceId !== invoiceId) throw new Error(`${a.invoiceId} is not part of this request; use ${invoiceId}`);
+    if (a.contractId !== undefined && a.contractId !== contractId) throw new Error(`${a.contractId} is not part of this request; use ${contractId}`);
+  };
+  const notFound = (id: string) => ({ status: "not_found", message: `${id} is not in the demo corpus`, retryable: false });
+  const idParam = (what: string, eg: string) => ({ [`${what}Id`]: `${what[0].toUpperCase()}${what.slice(1)} ID, e.g. ${eg}` });
+  const tools: Record<string, Tool> = {
+    lookup_invoice: {
+      description: "Read an invoice's status, due date, total and days overdue.",
+      params: idParam("invoice", invoiceId),
+      run: (a) => {
+        scope(a);
+        const doc = getDoc(invoiceId);
+        if (!doc.text) return notFound(invoiceId);
+        const m = parseInvoiceMeta(doc.text);
+        return { invoiceId, status: m["Status"], dueDate: m["Due date"], total: m["Invoice total"], daysOverdue: m["Days overdue"] };
+      },
+    },
+    lookup_contract: {
+      description: "Read a contract's title and its rate card.",
+      params: idParam("contract", contractId),
+      run: (a) => {
+        scope(a);
+        const doc = getDoc(contractId);
+        return doc.text ? { contractId, title: doc.title, ratesInr: Object.fromEntries(parseRateCard(doc.text)) } : notFound(contractId);
+      },
+    },
+    search_policy_docs: {
+      description: "Search the audit and vendor payment policies. Returns cited passages (document and section).",
+      params: { query: "What to look for in the policies" },
+      run: (a) => {
+        const found = retrieve(a.query ?? "", ["POL-VP-01", "POL-AUD-02"], 3);
+        searchCitations.push(...found);
+        return { passages: found.map((c) => ({ citation: cites([c])[0], excerpt: c.excerpt })) };
+      },
+    },
+    compute_audit_findings: {
+      description: "Compare every invoice line with the contract rate card and detect duplicate billing. The only source of disputed amounts.",
+      params: { ...idParam("invoice", invoiceId), ...idParam("contract", contractId) },
+      run: (a) => (scope(a), audit()),
+    },
+    draft_vendor_email: {
+      description: "Check the 14-day overdue rule for an invoice and draft the vendor follow-up email. Drafts only, nothing is sent.",
+      params: { ...idParam("invoice", invoiceId), ...idParam("contract", contractId) },
+      run: (a) => (scope(a), vendor()),
+    },
+    check_contract_renewal: {
+      description: "Read the contract's payment terms, renewal date and notice deadline, and draft the renewal log. Drafts only.",
+      params: idParam("contract", contractId),
+      run: (a) => (scope(a), contract()),
+    },
+  };
+
+  let loopNote = "";
+  if (geminiAvailable()) {
+    try {
+      const trace = await runToolLoop(
+        `You are the planner for Verbatim, a finance-ops audit agent. Use the tools to complete a full-cycle review of invoice ${invoiceId} against contract ${contractId}: audit it, check whether the vendor needs a follow-up, and check the contract renewal. Choose the tools and their order yourself. Every amount comes from tool results; never calculate or invent figures. You cannot post or approve anything: a human approves afterwards. When the review is complete, reply with one short sentence.`,
+        transcript,
+        tools,
+        (t) =>
+          logEntry({
+            referenceId,
+            sessionId,
+            actor: "agent",
+            action: "gemini_tool_turn",
+            flow: "full-cycle",
+            detail: `Gemini turn ${t.turn} (${DRAFT_MODEL}, ${t.ms} ms, tokens in ${t.tokensIn ?? "n/a"} / out ${t.tokensOut ?? "n/a"}): ${t.calls.map((c) => `${c.name} ${c.status} ${c.ms} ms`).join(", ")}.`,
+          })
+      );
+      loopNote = trace.calls.length
+        ? `Gemini chose: ${trace.calls.join(", ")} (${trace.turns} turns${trace.capped ? ", turn cap reached" : ""})`
+        : "Gemini chose no tools";
+    } catch (e) {
+      loopNote = `Gemini tool loop unavailable (${e instanceof Error ? e.message : String(e)})`;
+      console.error("[full-cycle]", loopNote);
+      logEntry({ referenceId, sessionId, actor: "agent", action: "gemini_loop_unavailable", flow: "full-cycle", detail: `${loopNote}; fixed chain used.` });
+    }
   }
+
+  // --- Anything Gemini did not complete runs in the fixed order ---
+  const doneByModel = new Set(results.keys());
+  for (const [key, action, label, run] of [
+    ["audit", "tool_audit_check", "audit check", audit],
+    ["vendor", "tool_vendor_followup", "vendor follow-up", vendor],
+    ["contract", "tool_contract_check", "contract check", contract],
+  ] as const) {
+    if (doneByModel.has(key)) continue;
+    try {
+      await run();
+    } catch (e) {
+      failStep(action, label, e);
+    }
+  }
+  if (loopNote) {
+    const fixed = [...results.keys()].filter((k) => !doneByModel.has(k));
+    plan.splice(1, 0, {
+      label: "Gemini tool loop",
+      status: "done",
+      detail: `${loopNote}${fixed.length ? `; fixed chain ran: ${fixed.join(", ")}` : ""}`,
+    });
+  }
+  const payable = invoiceTotal - disputed;
 
   // --- Any failed step: report incomplete, keep what succeeded, execute nothing ---
   if (failedSteps.length > 0 || !vendorData || !contractingData) {
@@ -211,6 +341,7 @@ export async function runFullCycle(
     ...auditCitations,
     ...vendorData.citations,
     ...contractingData.citations,
+    ...searchCitations,
   ]);
   const requiredDocs = [invoiceId, contractId, "POL-VP-01", "POL-AUD-02"];
   for (const docId of requiredDocs) {

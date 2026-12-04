@@ -1,8 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { runFlow, executeApproval } from "../../../lib/flows";
+import { runFlow, executeApproval, approvalTokenOk } from "../../../lib/flows";
 import { liveProbe } from "../../../lib/gemini";
+import { demoKeyDenied, rateLimited } from "../../../lib/guard";
 
-export async function GET() {
+// Worst case is about 55 s (full-cycle: classify + tool loop + drafts, each with its own timeout), so
+// a slow Gemini call ends in a labelled demo fallback before the platform kills the function.
+// 60 s is the Vercel Hobby ceiling.
+export const maxDuration = 60;
+
+export async function GET(req: NextRequest) {
+  const denied = demoKeyDenied(req) ?? rateLimited(req);
+  if (denied) return denied;
   const probe = await liveProbe();
   return NextResponse.json({
     product: "Verbatim: Spoken. Verified. On record.",
@@ -21,6 +29,8 @@ function fail(error: string, status: number) {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = demoKeyDenied(req) ?? rateLimited(req);
+  if (denied) return denied;
   const raw = await req.json().catch(() => null);
   const body = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   try {
@@ -30,6 +40,10 @@ export async function POST(req: NextRequest) {
       }
       if (typeof body.referenceId !== "string" || !body.referenceId.trim()) {
         return fail("referenceId must be a non-empty string", 400);
+      }
+      // Same answer for a wrong token and an unknown reference, so IDs cannot be probed.
+      if (!approvalTokenOk(body.referenceId, body.approvalToken)) {
+        return fail("Missing or invalid approval token for that reference ID.", 403);
       }
       const editedText = typeof body.editedText === "string" ? body.editedText : undefined;
       return NextResponse.json(

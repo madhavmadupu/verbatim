@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { NextRequest } from "next/server";
 
-const flows = vi.hoisted(() => ({ runFlow: vi.fn(), executeApproval: vi.fn() }));
+const flows = vi.hoisted(() => ({ runFlow: vi.fn(), executeApproval: vi.fn(), approvalTokenOk: vi.fn(() => true) }));
 vi.mock("../src/lib/flows", () => flows);
 
 import { POST as agentPost } from "../src/app/api/agent/route";
