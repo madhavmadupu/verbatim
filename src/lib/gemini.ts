@@ -1,7 +1,7 @@
 // Verbatim — Gemini adapter layer.
 // Two engines, one interface:
-//   * "gemini-text" — Gemini on Vertex AI (GCP service account) when
-//     GOOGLE_CLOUD_PROJECT and GOOGLE_SERVICE_ACCOUNT_JSON are valid:
+//   * "gemini-text" — Gemini on Vertex AI when GOOGLE_CLOUD_PROJECT plus either
+//     GOOGLE_SERVICE_ACCOUNT_JSON or GEMINI_API_KEY is valid (see vertexClient):
 //     CLASSIFY_MODEL for intent classification, DRAFT_MODEL for drafting,
 //     with retrieved context injected.
 //   * "demo-mock"  — deterministic on-device engine used when Vertex AI is
@@ -35,21 +35,32 @@ export function engineLabel(model: string = DRAFT_MODEL): string {
 const DEMO_UNCONFIGURED = "Demo engine, configure Vertex AI for live Gemini";
 
 // Vertex AI client from env, memoised per env fingerprint (null when missing or invalid).
-// GOOGLE_SERVICE_ACCOUNT_JSON is the key JSON itself or its base64; location defaults to "global".
+// Both modes need GOOGLE_CLOUD_PROJECT; location defaults to "global". Precedence, never mixed:
+//   1. GOOGLE_SERVICE_ACCOUNT_JSON set -> service-account auth (key JSON or its base64); must be valid.
+//   2. else GEMINI_API_KEY set -> Vertex AI API-key auth (the key is sent to Vertex, not the Gemini Developer API).
+//   3. else demo engine.
 let memo: { key: string; client: GoogleGenAI | null } | null = null;
 function vertexClient(): GoogleGenAI | null {
-  const { GOOGLE_CLOUD_PROJECT: project, GOOGLE_CLOUD_LOCATION, GOOGLE_SERVICE_ACCOUNT_JSON: raw } = process.env;
+  const { GOOGLE_CLOUD_PROJECT, GOOGLE_CLOUD_LOCATION, GOOGLE_SERVICE_ACCOUNT_JSON, GEMINI_API_KEY } = process.env;
+  const project = GOOGLE_CLOUD_PROJECT?.trim();
   const location = GOOGLE_CLOUD_LOCATION?.trim() || "global";
-  const key = `${project}|${location}|${raw}`;
+  const raw = GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
+  const apiKey = GEMINI_API_KEY?.trim();
+  const key = `${project}|${location}|${raw}|${apiKey}`;
   if (memo?.key === key) return memo.client;
   let client: GoogleGenAI | null = null;
   try {
-    const text = raw!.trim();
-    const credentials = JSON.parse(text.startsWith("{") ? text : Buffer.from(text, "base64").toString("utf8"));
-    if (!project?.trim() || typeof credentials?.client_email !== "string" || typeof credentials?.private_key !== "string") throw new Error("incomplete");
-    client = new GoogleGenAI({ vertexai: true, project: project.trim(), location, googleAuthOptions: { credentials, scopes: "https://www.googleapis.com/auth/cloud-platform" } });
+    if (!project) throw new Error("no project");
+    const base = { vertexai: true, project, location };
+    if (raw) {
+      const credentials = JSON.parse(raw.startsWith("{") ? raw : Buffer.from(raw, "base64").toString("utf8"));
+      if (typeof credentials?.client_email !== "string" || typeof credentials?.private_key !== "string") throw new Error("incomplete");
+      client = new GoogleGenAI({ ...base, googleAuthOptions: { credentials, scopes: "https://www.googleapis.com/auth/cloud-platform" } });
+    } else if (apiKey) {
+      client = new GoogleGenAI({ ...base, apiKey });
+    }
   } catch {
-    if (project || raw) console.error("[gemini] Vertex AI config invalid; using demo engine");
+    console.error("[gemini] Vertex AI config invalid; using demo engine"); // never logs values
   }
   memo = { key, client };
   return client;

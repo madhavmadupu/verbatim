@@ -6,7 +6,16 @@ export function setVertexEnv() {
   process.env.GOOGLE_SERVICE_ACCOUNT_JSON = JSON.stringify(SA);
 }
 
+export const API_KEY = "test-vertex-api-key";
+
+export function setApiKeyEnv() {
+  process.env.GOOGLE_CLOUD_PROJECT = "test-project";
+  process.env.GEMINI_API_KEY = API_KEY;
+}
+
 export function clearVertexEnv() {
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.GOOGLE_API_KEY;
   delete process.env.GOOGLE_CLOUD_PROJECT;
   delete process.env.GOOGLE_CLOUD_LOCATION;
   delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
