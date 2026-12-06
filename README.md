@@ -144,11 +144,19 @@ Set these server-side (`.env.local`, or Vercel environment variables):
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | yes | Service-account key JSON (must contain `client_email` and `private_key`), pasted as one line, or that JSON base64-encoded |
 | `GOOGLE_CLOUD_LOCATION` | no | Vertex location, default `global` |
 
-The service account needs the Vertex AI User role (`roles/aiplatform.user`) and the
-Vertex AI API enabled on the project. If either required variable is missing or the
-JSON is invalid, the app logs one line and runs the demo engine; it never crashes.
-Credentials stay server-side; the browser never sees them. The old
-`GEMINI_API_KEY` (Gemini Developer API) is no longer read.
+One-time production setup (none of this is done by the code):
+
+1. Confirm the Vertex AI API (`aiplatform.googleapis.com`) is enabled on the project.
+2. Grant the service account the Vertex AI User role (`roles/aiplatform.user`).
+3. Create a JSON key for that service account and set the variables above from it.
+4. Do not reuse the existing `GEMINI_API_KEY`. A key restricted to the Gemini API
+   does not authorize Vertex AI, and the app no longer reads that variable.
+
+If either required variable is missing or the JSON is invalid, the app logs one
+line and runs the demo engine; it never crashes. Credentials stay server-side;
+the browser never sees them. Until a live call has been checked (for example with
+`scripts/probe-live-key.mjs`), model availability, location support and credit
+draw are unverified.
 
 **Gemini Live API** (`gemini-3.8-live`): adapter coded, not wired. `src/lib/live.ts`
 holds function declarations and a session config only. There is no WebSocket
