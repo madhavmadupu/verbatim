@@ -1,7 +1,7 @@
 // Verbatim — Gemini adapter layer.
 // Two engines, one interface:
-//   * "gemini-text" — Gemini on Vertex AI when GOOGLE_CLOUD_PROJECT plus either
-//     GOOGLE_SERVICE_ACCOUNT_JSON or GEMINI_API_KEY is valid (see vertexClient):
+//   * "gemini-text" — Gemini on Vertex AI when GOOGLE_CLOUD_PROJECT plus Vercel OIDC
+//     federation, GOOGLE_SERVICE_ACCOUNT_JSON or GEMINI_API_KEY is valid (see vertexClient):
 //     CLASSIFY_MODEL for intent classification, DRAFT_MODEL for drafting,
 //     with retrieved context injected.
 //   * "demo-mock"  — deterministic on-device engine used when Vertex AI is
@@ -14,6 +14,7 @@
 // voice path uses the browser Web Speech API + this text adapter.
 
 import { GoogleGenAI, type GenerateContentConfig, type ThinkingLevel } from "@google/genai";
+import { ExternalAccountClient } from "google-auth-library";
 import { CAP_REASON, capReached, takeGeminiStep } from "./cap";
 
 export type Engine = "gemini-text" | "demo-mock";
@@ -36,9 +37,29 @@ const DEMO_UNCONFIGURED = "Demo engine, configure Vertex AI for live Gemini";
 
 // Vertex AI client from env, memoised per env fingerprint (null when missing or invalid).
 // Both modes need GOOGLE_CLOUD_PROJECT; location defaults to "global". Precedence, never mixed:
-//   1. GOOGLE_SERVICE_ACCOUNT_JSON set -> service-account auth (key JSON or its base64); must be valid.
-//   2. else GEMINI_API_KEY set -> Vertex AI API-key auth (the key is sent to Vertex, not the Gemini Developer API).
-//   3. else demo engine.
+//   1. Any GCP_* OIDC var set -> Vercel OIDC workload identity federation; all four must be set and valid,
+//      otherwise demo engine (a weaker credential is never used instead).
+//   2. else GOOGLE_SERVICE_ACCOUNT_JSON set -> service-account auth (key JSON or its base64); must be valid.
+//   3. else GEMINI_API_KEY set -> Vertex AI API-key auth (the key is sent to Vertex, not the Gemini Developer API).
+//   4. else demo engine.
+const OIDC_VARS = ["GCP_PROJECT_NUMBER", "GCP_WORKLOAD_IDENTITY_POOL_ID", "GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID", "GCP_SERVICE_ACCOUNT_EMAIL"] as const;
+
+// Token exchange is lazy: nothing is fetched until the first Vertex call, and failures surface there (-> labelled demo fallback).
+function oidcAuthClient(v: Record<(typeof OIDC_VARS)[number], string | undefined>) {
+  const [num, pool, provider, email] = OIDC_VARS.map((k) => v[k]?.trim() ?? "");
+  if (!/^\d+$/.test(num) || !/^[a-z0-9-]+$/.test(pool) || !/^[a-z0-9-]+$/.test(provider) || !/^[\w.-]+@[\w.-]+\.gserviceaccount\.com$/.test(email)) throw new Error("oidc config");
+  const client = ExternalAccountClient.fromJSON({
+    type: "external_account",
+    audience: `//iam.googleapis.com/projects/${num}/locations/global/workloadIdentityPools/${pool}/providers/${provider}`,
+    subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+    token_url: "https://sts.googleapis.com/v1/token",
+    service_account_impersonation_url: `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${email}:generateAccessToken`,
+    subject_token_supplier: { getSubjectToken: async () => (await import("@vercel/oidc")).getVercelOidcToken() },
+  });
+  if (!client) throw new Error("oidc client");
+  client.scopes = ["https://www.googleapis.com/auth/cloud-platform"];
+  return client;
+}
 let memo: { key: string; client: GoogleGenAI | null } | null = null;
 function vertexClient(): GoogleGenAI | null {
   const { GOOGLE_CLOUD_PROJECT, GOOGLE_CLOUD_LOCATION, GOOGLE_SERVICE_ACCOUNT_JSON, GEMINI_API_KEY } = process.env;
@@ -46,16 +67,21 @@ function vertexClient(): GoogleGenAI | null {
   const location = GOOGLE_CLOUD_LOCATION?.trim() || "global";
   const raw = GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
   const apiKey = GEMINI_API_KEY?.trim();
-  const key = `${project}|${location}|${raw}|${apiKey}`;
+  const oidc = Object.fromEntries(OIDC_VARS.map((k) => [k, process.env[k]])) as Record<(typeof OIDC_VARS)[number], string | undefined>;
+  const oidcSet = OIDC_VARS.some((k) => oidc[k]?.trim());
+  const key = `${project}|${location}|${raw}|${apiKey}|${OIDC_VARS.map((k) => oidc[k]).join(",")}`;
   if (memo?.key === key) return memo.client;
   let client: GoogleGenAI | null = null;
   try {
     if (!project) throw new Error("no project");
     const base = { vertexai: true, project, location };
-    if (raw) {
+    const scopes = "https://www.googleapis.com/auth/cloud-platform";
+    if (oidcSet) {
+      client = new GoogleGenAI({ ...base, googleAuthOptions: { authClient: oidcAuthClient(oidc), scopes } });
+    } else if (raw) {
       const credentials = JSON.parse(raw.startsWith("{") ? raw : Buffer.from(raw, "base64").toString("utf8"));
       if (typeof credentials?.client_email !== "string" || typeof credentials?.private_key !== "string") throw new Error("incomplete");
-      client = new GoogleGenAI({ ...base, googleAuthOptions: { credentials, scopes: "https://www.googleapis.com/auth/cloud-platform" } });
+      client = new GoogleGenAI({ ...base, googleAuthOptions: { credentials, scopes } });
     } else if (apiKey) {
       client = new GoogleGenAI({ ...base, apiKey });
     }

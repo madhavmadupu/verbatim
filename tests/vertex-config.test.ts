@@ -1,7 +1,7 @@
 // Vertex AI configuration: constructor options, accepted formats, and the demo fallback
 // for missing or invalid config. The SDK is mocked; Google is never contacted.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { setVertexEnv, setApiKeyEnv, clearVertexEnv, SA, API_KEY } from "./vertex-env";
+import { setVertexEnv, setApiKeyEnv, setOidcEnv, clearVertexEnv, SA, API_KEY, OIDC_ENV } from "./vertex-env";
 
 const ctor = vi.hoisted(() => vi.fn());
 vi.mock("@google/genai", () => ({
@@ -13,6 +13,11 @@ vi.mock("@google/genai", () => ({
   },
 }));
 
+const fromJSON = vi.hoisted(() => vi.fn());
+vi.mock("google-auth-library", () => ({ ExternalAccountClient: { fromJSON } }));
+const oidcToken = vi.hoisted(() => vi.fn());
+vi.mock("@vercel/oidc", () => ({ getVercelOidcToken: oidcToken }));
+
 const load = () => {
   vi.resetModules();
   return import("../src/lib/gemini");
@@ -20,6 +25,8 @@ const load = () => {
 
 beforeEach(() => {
   ctor.mockReset();
+  fromJSON.mockReset();
+  fromJSON.mockImplementation(() => ({}));
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -65,6 +72,74 @@ describe("Vertex AI config", () => {
     expect(ctor).toHaveBeenCalledTimes(1);
     expect(ctor.mock.calls[0][0]).toMatchObject({ googleAuthOptions: { credentials: SA } });
     expect(ctor.mock.calls[0][0]).not.toHaveProperty("apiKey");
+  });
+
+  it("OIDC: all four vars build an external-account client and pass it as authClient, no key or API key", async () => {
+    setOidcEnv();
+    oidcToken.mockResolvedValue("vercel-jwt");
+    const g = await load();
+    expect(g.activeEngine()).toBe("gemini-text");
+    expect(g.engineLabel()).toBe("Vertex AI Gemini (gemini-3.8-flash)");
+    const cfg = fromJSON.mock.calls[0][0];
+    expect(cfg).toMatchObject({
+      type: "external_account",
+      audience: "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/vercel/providers/vercel-production",
+      subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+      token_url: "https://sts.googleapis.com/v1/token",
+      service_account_impersonation_url: `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${OIDC_ENV.GCP_SERVICE_ACCOUNT_EMAIL}:generateAccessToken`,
+    });
+    expect(await cfg.subject_token_supplier.getSubjectToken()).toBe("vercel-jwt");
+    const opts = ctor.mock.calls[0][0];
+    expect(opts).toMatchObject({ vertexai: true, project: "test-project", location: "global" });
+    expect(opts.googleAuthOptions.authClient).toBe(fromJSON.mock.results[0].value);
+    expect(opts.googleAuthOptions).not.toHaveProperty("credentials");
+    expect(opts).not.toHaveProperty("apiKey");
+  });
+
+  it("OIDC wins over both a service-account JSON and an API key", async () => {
+    setApiKeyEnv();
+    setVertexEnv();
+    setOidcEnv();
+    (await load()).geminiConfigured();
+    expect(ctor).toHaveBeenCalledTimes(1);
+    expect(ctor.mock.calls[0][0].googleAuthOptions).toHaveProperty("authClient");
+    expect(ctor.mock.calls[0][0].googleAuthOptions).not.toHaveProperty("credentials");
+    expect(ctor.mock.calls[0][0]).not.toHaveProperty("apiKey");
+  });
+
+  it.each(Object.keys(OIDC_ENV))("partial OIDC config (%s missing) falls back to demo, never to a key", async (missing) => {
+    setApiKeyEnv();
+    setVertexEnv();
+    setOidcEnv();
+    delete process.env[missing];
+    const g = await load();
+    expect(g.geminiConfigured()).toBe(false);
+    expect(g.engineLabel()).toBe("Demo engine, configure Vertex AI for live Gemini");
+    expect(ctor).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["non-numeric project number", { GCP_PROJECT_NUMBER: "my-project" }],
+    ["bad pool id", { GCP_WORKLOAD_IDENTITY_POOL_ID: "Bad Pool" }],
+    ["bad service account email", { GCP_SERVICE_ACCOUNT_EMAIL: "someone@gmail.com" }],
+    ["blank value", { GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID: "  " }],
+  ])("invalid OIDC config (%s) falls back to demo", async (_n, bad) => {
+    setApiKeyEnv();
+    setOidcEnv();
+    Object.assign(process.env, bad);
+    const g = await load();
+    expect(g.geminiConfigured()).toBe(false);
+    expect(ctor).not.toHaveBeenCalled();
+  });
+
+  it("OIDC without GOOGLE_CLOUD_PROJECT, or when the auth library rejects the config, is demo", async () => {
+    setOidcEnv();
+    delete process.env.GOOGLE_CLOUD_PROJECT;
+    expect((await load()).geminiConfigured()).toBe(false);
+    setOidcEnv();
+    fromJSON.mockReturnValue(null);
+    expect((await load()).geminiConfigured()).toBe(false);
+    expect(ctor).not.toHaveBeenCalled();
   });
 
   it("an invalid service-account JSON does not silently fall through to the API key", async () => {
