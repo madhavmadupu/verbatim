@@ -1,9 +1,10 @@
-// Live probe. Never prints the key.
-//   direct mode (GEMINI_API_KEY set): classifies 4 fixtures + 1 Hinglish, drafts one finding.
+// Live probe against Vertex AI. Never prints credentials.
+//   direct mode (same env and precedence as src/lib/gemini.ts: GOOGLE_CLOUD_PROJECT plus GOOGLE_SERVICE_ACCOUNT_JSON (JSON or base64) if set,
+//     else GEMINI_API_KEY used as a Vertex AI API key; GOOGLE_CLOUD_LOCATION optional, default global): classifies 4 fixtures + 1 Hinglish, drafts one finding.
 //     CLASSIFY_MODEL / DRAFT_MODEL override the pins (defaults: the new pins).
 //   site mode (no key, or PROBE_SITE=<url>): POSTs the same transcripts to <site>/api/agent.
 //     Proves Gemini serving vs fallback; CANNOT prove the serving model ID (label is config-based).
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GoogleGenAI } from "@google/genai";
 
 const FIXTURES = [
   ["audit-check", "verify invoice INV-4821 against the contract"],
@@ -13,7 +14,7 @@ const FIXTURES = [
   ["hinglish-noisy", "verify invoice INV-48... arre 4821"],
 ];
 const CONTEXT = `Invoice INV-4821 (Vendor: synthetic seed) bills Rs. 1,60,598. Contract CNT-104 rate: Rs. 7,500 per unit lower than billed (rate over-billing Rs. 7,500). Duplicate line item Rs. 1,100. Total disputed Rs. 8,600.`;
-const site = process.env.PROBE_SITE || (process.env.GEMINI_API_KEY ? "" : "https://verbatim-mu-liart.vercel.app");
+const site = process.env.PROBE_SITE || (process.env.GOOGLE_CLOUD_PROJECT && (process.env.GOOGLE_SERVICE_ACCOUNT_JSON || process.env.GEMINI_API_KEY) ? "" : "https://verbatim-mu-liart.vercel.app");
 
 const row = (r) => console.log(JSON.stringify(r));
 
@@ -21,13 +22,17 @@ async function direct() {
   const classifyModel = process.env.CLASSIFY_MODEL || "gemini-3.5-flash-lite";
   const draftModel = process.env.DRAFT_MODEL || "gemini-3.8-flash";
   console.log(`MODE direct | classify=${classifyModel} draft=${draftModel}`);
-  const g = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-  const call = async (what, requested, prompt, generationConfig) => {
+  const raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
+  const base = { vertexai: true, project: process.env.GOOGLE_CLOUD_PROJECT, location: process.env.GOOGLE_CLOUD_LOCATION || "global" };
+  const g = new GoogleGenAI(
+    raw
+      ? { ...base, googleAuthOptions: { credentials: JSON.parse(raw.startsWith("{") ? raw : Buffer.from(raw, "base64").toString("utf8")), scopes: "https://www.googleapis.com/auth/cloud-platform" } }
+      : { ...base, apiKey: process.env.GEMINI_API_KEY.trim() }
+  );
+  const call = async (what, requested, prompt, config) => {
     const t = Date.now();
     try {
-      const res = await g.getGenerativeModel({ model: requested, generationConfig }).generateContent(prompt);
-      const r = res.response;
-      // SDK 0.24 does not type modelVersion; read it if the raw JSON carries it.
+      const r = await g.models.generateContent({ model: requested, contents: prompt, config });
       const answered = r.modelVersion ?? requested;
       row({ what, requested, answeredModel: answered, answeredSource: r.modelVersion ? "response.modelVersion" : "requested model ID (modelVersion absent)", usage: r.usageMetadata ?? null, ms: Date.now() - t, error: null });
     } catch (e) {

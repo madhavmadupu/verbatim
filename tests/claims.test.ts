@@ -10,7 +10,7 @@ import { listEntries as listLedger } from "../src/lib/ledger";
 describe("P0-7 honest labels and copy", () => {
   it("fallback labels use the comma form, never an em dash, one spelling each", () => {
     expect(labelFor("demo-mock", "timed out")).toBe("Demo engine, Gemini unavailable, on-device fallback");
-    expect(labelFor("demo-mock")).toBe("Demo engine, set GEMINI_API_KEY for live Gemini");
+    expect(labelFor("demo-mock")).toBe("Demo engine, configure Vertex AI for live Gemini");
   });
 
   it("rendered page has no em dash and the header badge follows the last result", () => {

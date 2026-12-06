@@ -1,16 +1,15 @@
 // Function-calling loop tests. The SDK is mocked with scripted tool-call
 // responses; the live Gemini API is never called.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { setVertexEnv, clearVertexEnv } from "./vertex-env";
 
 const gen = vi.hoisted(() => vi.fn());
 const fail = vi.hoisted(() => ({ contract: 0 }));
 const sent = vi.hoisted(() => [] as { contents: { role: string; parts: Record<string, unknown>[] }[] }[]);
 
-vi.mock("@google/generative-ai", () => ({
-  GoogleGenerativeAI: class {
-    getGenerativeModel() {
-      return { generateContent: gen };
-    }
+vi.mock("@google/genai", () => ({
+  GoogleGenAI: class {
+    models = { generateContent: gen };
   },
 }));
 
@@ -29,20 +28,17 @@ vi.mock("../src/lib/flows", async (importOriginal) => {
 const CMD = "Do the full check on invoice INV-4821: audit it, chase the vendor and check the contract renewal";
 const A = { invoiceId: "INV-4821", contractId: "CNT-104" };
 const calls = (...c: [string, Record<string, string>][]) => ({
-  response: {
-    candidates: [{ content: { role: "model", parts: c.map(([name, args]) => ({ functionCall: { name, args } })) } }],
-    usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 8 },
-    text: () => "",
-  },
+  candidates: [{ content: { role: "model", parts: c.map(([name, args]) => ({ functionCall: { name, args } })) } }],
+  usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 8 },
 });
-const say = (text: string) => ({ response: { candidates: [{ content: { role: "model", parts: [{ text }] } }], text: () => text } });
+const say = (text: string) => ({ candidates: [{ content: { role: "model", parts: [{ text }] } }], text });
 
 /** Loop turns (an object with contents) take the next scripted reply; classify and draft prompts get fixed text. */
 function script(...turns: unknown[]) {
   let i = 0;
   gen.mockImplementation(async (arg: unknown) => {
-    if (typeof arg === "string") {
-      return say(arg.includes("intent classifier") ? '{"flow":"full-cycle","confidence":0.9,"reason":"full review"}' : "Drafted by Gemini.");
+    if (typeof (arg as { contents: unknown }).contents === "string") {
+      return say((arg as { contents: string }).contents.includes("intent classifier") ? '{"flow":"full-cycle","confidence":0.9,"reason":"full review"}' : "Drafted by Gemini.");
     }
     sent.push(JSON.parse(JSON.stringify(arg)));
     const t = turns[Math.min(i++, turns.length - 1)];
@@ -70,12 +66,12 @@ beforeEach(() => {
   gen.mockReset();
   sent.length = 0;
   fail.contract = 0;
-  process.env.GEMINI_API_KEY = "test-key";
+  setVertexEnv();
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  delete process.env.GEMINI_API_KEY;
+  clearVertexEnv();
 });
 
 describe("Gemini function-calling loop", () => {
@@ -92,7 +88,7 @@ describe("Gemini function-calling loop", () => {
 
     expect(toolEntries(audit, r.referenceId)).toEqual(["tool_contract_check", "tool_audit_check", "tool_vendor_followup"]);
     expect(loopStep(r)?.detail).toBe("Gemini chose: check_contract_renewal, compute_audit_findings, draft_vendor_email (4 turns)");
-    expect(r.engineLabel).toBe("Gemini (gemini-3.8-flash)");
+    expect(r.engineLabel).toBe("Vertex AI Gemini (gemini-3.8-flash)");
     // Figures still come from the verified functions, not the model.
     expect(r.requiresApproval).toBe(true);
     expect(r.findings.reduce((s, f) => s + (f.amountInr ?? 0), 0)).toBe(8600);
@@ -156,7 +152,7 @@ describe("Gemini function-calling loop", () => {
     script(calls(["lookup_invoice", { invoiceId: "INV-4821" }])); // never stops calling
     const { runFlow } = await load();
     const r = await runFlow(CMD);
-    expect(gen.mock.calls.filter(([a]) => typeof a !== "string")).toHaveLength(6);
+    expect(gen.mock.calls.filter(([a]) => typeof a.contents !== "string")).toHaveLength(6);
     expect(loopStep(r)?.detail).toContain("turn cap reached");
     expect(loopStep(r)?.detail).toContain("fixed chain ran: audit, vendor, contract");
     expect(r.requiresApproval).toBe(true);
@@ -204,7 +200,7 @@ describe("Gemini function-calling loop", () => {
   it("falls back when the loop times out", async () => {
     vi.useFakeTimers();
     // The planner never answers; classify and draft calls still do.
-    gen.mockImplementation((arg: unknown) => (typeof arg === "string" ? Promise.resolve(say("{}")) : new Promise(() => {})));
+    gen.mockImplementation((arg: unknown) => (typeof (arg as { contents: unknown }).contents === "string" ? Promise.resolve(say("{}")) : new Promise(() => {})));
     const { runFullCycle } = await load();
     const p = runFullCycle(CMD, "INV-4821", "CNT-104", "S", "VRB-CYC-TO", Date.now());
     await vi.advanceTimersByTimeAsync(25_000);
@@ -215,12 +211,12 @@ describe("Gemini function-calling loop", () => {
   });
 
   it("never calls Gemini and adds no loop step when there is no key", async () => {
-    delete process.env.GEMINI_API_KEY;
+    clearVertexEnv();
     const { runFlow } = await load();
     const r = await runFlow(CMD);
     expect(gen).not.toHaveBeenCalled();
     expect(loopStep(r)).toBeUndefined();
-    expect(r.engineLabel).toBe("Demo engine, set GEMINI_API_KEY for live Gemini");
+    expect(r.engineLabel).toBe("Demo engine, configure Vertex AI for live Gemini");
   });
 });
 

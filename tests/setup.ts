@@ -8,3 +8,5 @@ import path from "path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verbatim-test-"));
 process.env.VERBATIM_DATA_DIR = dir;
+import { clearVertexEnv } from "./vertex-env";
+clearVertexEnv(); // a real Vertex config in the shell must never make tests go live

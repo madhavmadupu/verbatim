@@ -1,10 +1,11 @@
 // Verbatim — Gemini adapter layer.
 // Two engines, one interface:
-//   * "gemini-text" — real Google Gemini API when GEMINI_API_KEY is set:
+//   * "gemini-text" — Gemini on Vertex AI when GOOGLE_CLOUD_PROJECT plus Vercel OIDC
+//     federation, GOOGLE_SERVICE_ACCOUNT_JSON or GEMINI_API_KEY is valid (see vertexClient):
 //     CLASSIFY_MODEL for intent classification, DRAFT_MODEL for drafting,
 //     with retrieved context injected.
-//   * "demo-mock"  — deterministic on-device engine used when no key is
-//     present. It performs the same tool calls (retrieval, rate
+//   * "demo-mock"  — deterministic on-device engine used when Vertex AI is
+//     not configured, invalid, or failing. It performs the same tool calls (retrieval, rate
 //     comparison, drafting) with transparent rules. The UI always shows
 //     which engine is running; nothing is ever presented as Gemini
 //     output when it is mock output.
@@ -12,13 +13,14 @@
 // live.ts holds a typed Gemini Live adapter that is NOT wired in; the demo
 // voice path uses the browser Web Speech API + this text adapter.
 
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GoogleGenAI, type GenerateContentConfig, type ThinkingLevel } from "@google/genai";
+import { ExternalAccountClient } from "google-auth-library";
 import { CAP_REASON, capReached, takeGeminiStep } from "./cap";
 
 export type Engine = "gemini-text" | "demo-mock";
 
 export function activeEngine(): Engine {
-  return process.env.GEMINI_API_KEY ? "gemini-text" : "demo-mock";
+  return vertexClient() ? "gemini-text" : "demo-mock";
 }
 
 export const CLASSIFY_MODEL = "gemini-3.5-flash-lite";
@@ -27,22 +29,81 @@ export const DRAFT_MODEL = "gemini-3.8-flash";
 /** Config-based label for the given call's model (not a live result; see liveProbe). */
 export function engineLabel(model: string = DRAFT_MODEL): string {
   return activeEngine() === "gemini-text"
-    ? `Gemini (${model})`
-    : "Demo engine, set GEMINI_API_KEY for live Gemini";
+    ? `Vertex AI Gemini (${model})`
+    : DEMO_UNCONFIGURED;
 }
 
-let client: GoogleGenerativeAI | null = null;
+const DEMO_UNCONFIGURED = "Demo engine, configure Vertex AI for live Gemini";
 
-/** True when a key is set and today's cap still has room (does not count a step). */
-export function geminiAvailable(): boolean {
-  return !!process.env.GEMINI_API_KEY && !capReached();
-}
+// Vertex AI client from env, memoised per env fingerprint (null when missing or invalid).
+// Both modes need GOOGLE_CLOUD_PROJECT; location defaults to "global". Precedence, never mixed:
+//   1. Any GCP_* OIDC var set -> Vercel OIDC workload identity federation; all four must be set and valid,
+//      otherwise demo engine (a weaker credential is never used instead).
+//   2. else GOOGLE_SERVICE_ACCOUNT_JSON set -> service-account auth (key JSON or its base64); must be valid.
+//   3. else GEMINI_API_KEY set -> Vertex AI API-key auth (the key is sent to Vertex, not the Gemini Developer API).
+//   4. else demo engine.
+const OIDC_VARS = ["GCP_PROJECT_NUMBER", "GCP_WORKLOAD_IDENTITY_POOL_ID", "GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID", "GCP_SERVICE_ACCOUNT_EMAIL"] as const;
 
-/** The client for one Gemini-backed step; null with no key or once the daily cap is reached (callers use the demo engine). */
-export function getClient(): GoogleGenerativeAI | null {
-  if (!process.env.GEMINI_API_KEY || !takeGeminiStep()) return null;
-  if (!client) client = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+// Token exchange is lazy: nothing is fetched until the first Vertex call, and failures surface there (-> labelled demo fallback).
+function oidcAuthClient(v: Record<(typeof OIDC_VARS)[number], string | undefined>) {
+  const [num, pool, provider, email] = OIDC_VARS.map((k) => v[k]?.trim() ?? "");
+  if (!/^\d+$/.test(num) || !/^[a-z0-9-]+$/.test(pool) || !/^[a-z0-9-]+$/.test(provider) || !/^[\w.-]+@[\w.-]+\.gserviceaccount\.com$/.test(email)) throw new Error("oidc config");
+  const client = ExternalAccountClient.fromJSON({
+    type: "external_account",
+    audience: `//iam.googleapis.com/projects/${num}/locations/global/workloadIdentityPools/${pool}/providers/${provider}`,
+    subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+    token_url: "https://sts.googleapis.com/v1/token",
+    service_account_impersonation_url: `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${email}:generateAccessToken`,
+    subject_token_supplier: { getSubjectToken: async () => (await import("@vercel/oidc")).getVercelOidcToken() },
+  });
+  if (!client) throw new Error("oidc client");
+  client.scopes = ["https://www.googleapis.com/auth/cloud-platform"];
   return client;
+}
+let memo: { key: string; client: GoogleGenAI | null } | null = null;
+function vertexClient(): GoogleGenAI | null {
+  const { GOOGLE_CLOUD_PROJECT, GOOGLE_CLOUD_LOCATION, GOOGLE_SERVICE_ACCOUNT_JSON, GEMINI_API_KEY } = process.env;
+  const project = GOOGLE_CLOUD_PROJECT?.trim();
+  const location = GOOGLE_CLOUD_LOCATION?.trim() || "global";
+  const raw = GOOGLE_SERVICE_ACCOUNT_JSON?.trim();
+  const apiKey = GEMINI_API_KEY?.trim();
+  const oidc = Object.fromEntries(OIDC_VARS.map((k) => [k, process.env[k]])) as Record<(typeof OIDC_VARS)[number], string | undefined>;
+  const oidcSet = OIDC_VARS.some((k) => oidc[k]?.trim());
+  const key = `${project}|${location}|${raw}|${apiKey}|${OIDC_VARS.map((k) => oidc[k]).join(",")}`;
+  if (memo?.key === key) return memo.client;
+  let client: GoogleGenAI | null = null;
+  try {
+    if (!project) throw new Error("no project");
+    const base = { vertexai: true, project, location };
+    const scopes = "https://www.googleapis.com/auth/cloud-platform";
+    if (oidcSet) {
+      client = new GoogleGenAI({ ...base, googleAuthOptions: { authClient: oidcAuthClient(oidc), scopes } });
+    } else if (raw) {
+      const credentials = JSON.parse(raw.startsWith("{") ? raw : Buffer.from(raw, "base64").toString("utf8"));
+      if (typeof credentials?.client_email !== "string" || typeof credentials?.private_key !== "string") throw new Error("incomplete");
+      client = new GoogleGenAI({ ...base, googleAuthOptions: { credentials, scopes } });
+    } else if (apiKey) {
+      client = new GoogleGenAI({ ...base, apiKey });
+    }
+  } catch {
+    console.error("[gemini] Vertex AI config invalid; using demo engine"); // never logs values
+  }
+  memo = { key, client };
+  return client;
+}
+
+/** True when Vertex AI is configured (says nothing about the daily cap). */
+export const geminiConfigured = (): boolean => !!vertexClient();
+
+/** True when Vertex AI is configured and today's cap still has room (does not count a step). */
+export function geminiAvailable(): boolean {
+  return geminiConfigured() && !capReached();
+}
+
+/** The client for one Gemini-backed step; null when unconfigured or once the daily cap is reached (callers use the demo engine). */
+export function getClient(): GoogleGenAI | null {
+  const c = vertexClient();
+  return c && takeGeminiStep() ? c : null;
 }
 
 export interface IntentResult {
@@ -57,9 +118,8 @@ export interface IntentResult {
   fallbackReason?: string;
 }
 
-// Classify runs at low thinking; drafting keeps the default. The SDK's types
-// predate thinkingConfig, so it is passed as a plain object.
-const CLASSIFY_CONFIG = { thinkingConfig: { thinkingLevel: "LOW" } };
+// Classify runs at low thinking; drafting keeps the default.
+const CLASSIFY_CONFIG: GenerateContentConfig = { thinkingConfig: { thinkingLevel: "LOW" as ThinkingLevel } };
 const CLASSIFY_TIMEOUT_MS = 15_000;
 const DRAFT_TIMEOUT_MS = 20_000;
 const RETRY_BACKOFF_MS = 400;
@@ -67,22 +127,22 @@ const VALID_FLOWS: IntentResult["flow"][] = ["audit-check", "vendor-followup", "
 
 /** Per-request label from the engine that actually ran. */
 export function labelFor(engine: Engine, fallbackReason?: string, model: string = DRAFT_MODEL): string {
-  if (engine === "gemini-text") return `Gemini (${model})`;
+  if (engine === "gemini-text") return `Vertex AI Gemini (${model})`;
   if (fallbackReason === CAP_REASON) return "Demo engine, daily Gemini cap reached, on-device fallback";
   return fallbackReason
     ? "Demo engine, Gemini unavailable, on-device fallback"
-    : "Demo engine, set GEMINI_API_KEY for live Gemini";
+    : DEMO_UNCONFIGURED;
 }
 
 /** One Gemini text call bounded by a hard deadline (abort signal + race), with
  *  a single retry on 429/5xx. Throws on timeout/failure; callers fall back. */
 async function generateText(
-  gemini: GoogleGenerativeAI,
+  gemini: GoogleGenAI,
   model: string,
   prompt: string,
   timeoutMs: number,
   what: string,
-  generationConfig?: object
+  config?: GenerateContentConfig
 ): Promise<string> {
   const ac = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -94,11 +154,10 @@ async function generateText(
   });
   const run = async (): Promise<string> => {
     // No temperature/top_k/top_p/penalties/candidate_count: model defaults only.
-    const m = gemini.getGenerativeModel({ model, generationConfig });
     for (let attempt = 0; ; attempt++) {
       try {
-        const res = await m.generateContent(prompt, { signal: ac.signal });
-        return res.response.text();
+        const res = await gemini.models.generateContent({ model, contents: prompt, config: { ...config, abortSignal: ac.signal } });
+        return res.text ?? "";
       } catch (e) {
         const status = (e as { status?: number }).status;
         const retryable = status === 429 || (status !== undefined && status >= 500);
@@ -277,7 +336,7 @@ export async function classifyIntent(transcript: string): Promise<IntentResult> 
 
   let fallbackReason: string | undefined;
   const gemini = getClient();
-  if (!gemini && process.env.GEMINI_API_KEY) fallbackReason = CAP_REASON;
+  if (!gemini && geminiConfigured()) fallbackReason = CAP_REASON;
   if (gemini) {
     try {
       const prompt = `You are the intent classifier for Verbatim, a voice-first audit and vendor operations agent.
@@ -353,7 +412,7 @@ export async function draftWithGemini(
 ): Promise<{ text: string; engine: Engine; fallbackReason?: string }> {
   const gemini = getClient();
   if (!gemini) {
-    return { text: fallback, engine: "demo-mock", fallbackReason: process.env.GEMINI_API_KEY ? CAP_REASON : undefined };
+    return { text: fallback, engine: "demo-mock", fallbackReason: geminiConfigured() ? CAP_REASON : undefined };
   }
   try {
     const prompts: Record<string, string> = {
@@ -386,12 +445,10 @@ const PROBE_TTL_MS = 60_000;
 const PROBE_TIMEOUT_MS = 8_000;
 let probeCache: { at: number; value: Promise<ProbeResult> } | null = null;
 
-async function probeModel(gemini: GoogleGenerativeAI, requested: string, generationConfig: object) {
+async function probeModel(gemini: GoogleGenAI, requested: string, config: GenerateContentConfig) {
   try {
-    const m = gemini.getGenerativeModel({ model: requested, generationConfig: { ...generationConfig, maxOutputTokens: 1 } });
-    const res = await m.generateContent("ping", { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
-    // SDK 0.24 does not type modelVersion; use it when the raw response carries it.
-    const mv = (res.response as { modelVersion?: string }).modelVersion;
+    const res = await gemini.models.generateContent({ model: requested, contents: "ping", config: { ...config, maxOutputTokens: 1, abortSignal: AbortSignal.timeout(PROBE_TIMEOUT_MS) } });
+    const mv = res.modelVersion;
     return { requested, answered: mv ?? requested, answeredFrom: mv ? ("response.modelVersion" as const) : ("requested model ID" as const) };
   } catch (e) {
     const status = (e as { status?: number }).status;
@@ -404,12 +461,12 @@ export function liveProbe(): Promise<ProbeResult> {
   if (probeCache && Date.now() - probeCache.at < PROBE_TTL_MS) return probeCache.value;
   const gemini = getClient();
   const value: Promise<ProbeResult> = !gemini
-    ? Promise.resolve({ ok: false, label: labelFor("demo-mock", process.env.GEMINI_API_KEY ? CAP_REASON : undefined), checkedAt: new Date().toISOString(), models: [] })
+    ? Promise.resolve({ ok: false, label: labelFor("demo-mock", geminiConfigured() ? CAP_REASON : undefined), checkedAt: new Date().toISOString(), models: [] })
     : Promise.all([probeModel(gemini, CLASSIFY_MODEL, CLASSIFY_CONFIG), probeModel(gemini, DRAFT_MODEL, {})]).then((models) => {
         const ok = models.every((m) => !m.error);
         return {
           ok,
-          label: ok ? `Gemini (${models.map((m) => m.answered).join(" + ")})` : labelFor("demo-mock", "probe failed"),
+          label: ok ? `Vertex AI Gemini (${models.map((m) => m.answered).join(" + ")})` : labelFor("demo-mock", "probe failed"),
           checkedAt: new Date().toISOString(),
           models,
         };

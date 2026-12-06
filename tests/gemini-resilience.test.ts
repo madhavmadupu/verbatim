@@ -1,17 +1,14 @@
 // Gemini adapter resilience: timeout, retry, validation, honest fallback.
 // The SDK is mocked; the real API is never called.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { setVertexEnv, clearVertexEnv } from "./vertex-env";
 
 const gen = vi.hoisted(() => vi.fn());
-const modelArgs = vi.hoisted(() => [] as { model: string; generationConfig?: Record<string, unknown> }[]);
 const realBuild = vi.hoisted(() => ({ contract: null as null | ((...a: unknown[]) => unknown) }));
 
-vi.mock("@google/generative-ai", () => ({
-  GoogleGenerativeAI: class {
-    getGenerativeModel(cfg: { model: string; generationConfig?: Record<string, unknown> }) {
-      modelArgs.push(cfg);
-      return { generateContent: gen };
-    }
+vi.mock("@google/genai", () => ({
+  GoogleGenAI: class {
+    models = { generateContent: gen };
   },
 }));
 
@@ -26,7 +23,7 @@ vi.mock("../src/lib/flows", async (importOriginal) => {
 });
 
 const TRANSCRIPT = "Please verify invoice INV-4821 against contract CNT-104";
-const reply = (text: string) => ({ response: { text: () => text } });
+const reply = (text: string) => ({ text });
 const httpError = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status });
 
 async function load() {
@@ -36,16 +33,15 @@ async function load() {
 
 beforeEach(() => {
   gen.mockReset();
-  modelArgs.length = 0;
   realBuild.contract = null;
-  process.env.GEMINI_API_KEY = "test-key";
+  setVertexEnv();
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  delete process.env.GEMINI_API_KEY;
+  clearVertexEnv();
 });
 
 describe("classifyIntent resilience", () => {
@@ -62,8 +58,8 @@ describe("classifyIntent resilience", () => {
   it("times out after 15s, aborts the request and falls back to rules", async () => {
     vi.useFakeTimers();
     let signal: AbortSignal | undefined;
-    gen.mockImplementation((_p: string, opts?: { signal?: AbortSignal }) => {
-      signal = opts?.signal;
+    gen.mockImplementation((p: { config?: { abortSignal?: AbortSignal } }) => {
+      signal = p.config?.abortSignal;
       return new Promise(() => {}); // never resolves
     });
     const { classifyIntent } = await load();
@@ -165,8 +161,8 @@ describe("draftWithGemini resilience", () => {
 describe("labelFor", () => {
   it("reports the engine that actually ran", async () => {
     const { labelFor } = await load();
-    expect(labelFor("gemini-text")).toBe("Gemini (gemini-3.8-flash)");
-    expect(labelFor("gemini-text", undefined, "gemini-3.5-flash-lite")).toBe("Gemini (gemini-3.5-flash-lite)");
+    expect(labelFor("gemini-text")).toBe("Vertex AI Gemini (gemini-3.8-flash)");
+    expect(labelFor("gemini-text", undefined, "gemini-3.5-flash-lite")).toBe("Vertex AI Gemini (gemini-3.5-flash-lite)");
     expect(labelFor("demo-mock", "timed out")).toBe("Demo engine, Gemini unavailable, on-device fallback");
   });
 });
@@ -180,10 +176,11 @@ describe("model pins and 404 handling", () => {
     const { classifyIntent, draftWithGemini } = await load();
     await classifyIntent(TRANSCRIPT);
     await draftWithGemini("finding", "ctx", "fallback");
-    expect(modelArgs[0].model).toBe("gemini-3.5-flash-lite");
-    expect(modelArgs[0].generationConfig).toEqual({ thinkingConfig: { thinkingLevel: "LOW" } });
-    expect(modelArgs[1].model).toBe("gemini-3.8-flash");
-    expect(modelArgs[1].generationConfig).toBeUndefined();
+    const [a, b] = gen.mock.calls.map(([p]) => p);
+    expect(a.model).toBe("gemini-3.5-flash-lite");
+    expect(a.config.thinkingConfig).toEqual({ thinkingLevel: "LOW" });
+    expect(b.model).toBe("gemini-3.8-flash");
+    expect(b.config.thinkingConfig).toBeUndefined();
   });
 
   it("a 404 model-no-longer-available falls back with the demo label, never a Gemini label", async () => {
@@ -193,7 +190,7 @@ describe("model pins and 404 handling", () => {
     const r = await runFlow(TRANSCRIPT);
     expect(r.engine).toBe("demo-mock");
     expect(r.engineLabel).toBe("Demo engine, Gemini unavailable, on-device fallback");
-    expect(r.engineLabel).not.toMatch(/^Gemini \(/);
+    expect(r.engineLabel).not.toMatch(/Gemini \(/);
     expect(gen).toHaveBeenCalledTimes(2); // classify + draft, no retry on 404
   });
 
@@ -209,21 +206,21 @@ describe("model pins and 404 handling", () => {
 
 describe("liveProbe", () => {
   it("names the models that answered, and caches for 60 s", async () => {
-    gen.mockResolvedValue({ response: { modelVersion: "gemini-3.8-flash-001" } });
+    gen.mockResolvedValue({ modelVersion: "gemini-3.8-flash-001" });
     const { liveProbe } = await load();
     const a = await liveProbe();
     expect(a.ok).toBe(true);
-    expect(a.label).toBe("Gemini (gemini-3.8-flash-001 + gemini-3.8-flash-001)");
+    expect(a.label).toBe("Vertex AI Gemini (gemini-3.8-flash-001 + gemini-3.8-flash-001)");
     expect(a.models[0].answeredFrom).toBe("response.modelVersion");
     expect(await liveProbe()).toBe(a);
     expect(gen).toHaveBeenCalledTimes(2); // one per pinned model, second call cached
   });
 
   it("falls back to the requested ID when the response carries no modelVersion, and says so", async () => {
-    gen.mockResolvedValue({ response: {} });
+    gen.mockResolvedValue({});
     const { liveProbe } = await load();
     const a = await liveProbe();
-    expect(a.label).toBe("Gemini (gemini-3.5-flash-lite + gemini-3.8-flash)");
+    expect(a.label).toBe("Vertex AI Gemini (gemini-3.5-flash-lite + gemini-3.8-flash)");
     expect(a.models[1].answeredFrom).toBe("requested model ID");
   });
 
@@ -236,17 +233,17 @@ describe("liveProbe", () => {
     expect(a.models[0].error).toContain("HTTP 404");
   });
 
-  it("is demo without a key", async () => {
-    delete process.env.GEMINI_API_KEY;
+  it("is demo without Vertex config", async () => {
+    clearVertexEnv();
     const { liveProbe } = await load();
-    expect((await liveProbe()).label).toBe("Demo engine, set GEMINI_API_KEY for live Gemini");
+    expect((await liveProbe()).label).toBe("Demo engine, configure Vertex AI for live Gemini");
     expect(gen).not.toHaveBeenCalled();
   });
 });
 
 describe("runFullCycle step isolation", () => {
   it("names the failed step, keeps completed ones, and executes nothing", async () => {
-    delete process.env.GEMINI_API_KEY;
+    clearVertexEnv();
     realBuild.contract = () => {
       throw new Error("boom");
     };

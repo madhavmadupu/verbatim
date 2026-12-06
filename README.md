@@ -130,11 +130,73 @@ The app ships with two engines behind one interface (`src/lib/gemini.ts`):
 
 | Engine | When | What it does |
 |---|---|---|
-| `demo-mock` | No `GEMINI_API_KEY` set (default) | Deterministic on-device engine. Intent classification by rules; rate comparison and duplicate detection computed from the documents; drafting from templates. The UI always labels it "Demo engine". |
-| `gemini-text` | `GEMINI_API_KEY` set | Real Google Gemini API (`gemini-3.5-flash-lite` to classify, `gemini-3.8-flash` to draft) for intent classification and drafting, with retrieved context injected. Retrieval, comparison and approval logic are unchanged. |
+| `demo-mock` | Vertex AI not configured, invalid, or failing (default) | Deterministic on-device engine. Intent classification by rules; rate comparison and duplicate detection computed from the documents; drafting from templates. The UI always labels it "Demo engine". |
+| `gemini-text` | Vertex AI configured (see below) | Gemini on Vertex AI via the `@google/genai` SDK (`gemini-3.5-flash-lite` to classify, `gemini-3.8-flash` to draft and for the tool loop), labelled "Vertex AI Gemini (model)", for intent classification and drafting, with retrieved context injected. Retrieval, comparison and approval logic are unchanged. |
 
-Set the key in `.env.local` (see `.env.example`). The key stays server-side;
-the browser never sees it.
+### Vertex AI configuration
+
+Live Gemini runs on Vertex AI, so calls bill to the GCP project (and its credits).
+Set these server-side (`.env.local`, or Vercel environment variables):
+
+| Variable | Required | Format |
+|---|---|---|
+| `GOOGLE_CLOUD_PROJECT` | yes | GCP project ID, e.g. `gen-lang-client-0170552302` |
+| `GOOGLE_CLOUD_LOCATION` | no | Vertex location, default `global` |
+| `GCP_PROJECT_NUMBER` | OIDC route, all four | Numeric GCP project number, e.g. `632227411457` |
+| `GCP_WORKLOAD_IDENTITY_POOL_ID` | OIDC route, all four | Workload identity pool ID, e.g. `vercel` |
+| `GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID` | OIDC route, all four | Pool provider ID, e.g. `vercel-production` |
+| `GCP_SERVICE_ACCOUNT_EMAIL` | OIDC route, all four | Service account to impersonate (needs `roles/aiplatform.user`) |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | alternative | Service-account key JSON (needs `client_email` and `private_key`), as one line or base64-encoded |
+| `GEMINI_API_KEY` | alternative | A Vertex AI API key, sent to Vertex AI (not the Gemini Developer API) |
+
+Precedence, never mixed:
+
+1. **Vercel OIDC federation** when any `GCP_*` variable above is set. All four must then be
+   set and valid, or the demo engine runs. A partial config never falls through to a
+   key.
+2. `GOOGLE_SERVICE_ACCOUNT_JSON`, which must be valid.
+3. `GEMINI_API_KEY`.
+4. Nothing, or no `GOOGLE_CLOUD_PROJECT`: the demo engine.
+
+An invalid value logs one line (never the value) and runs the demo engine; it never
+crashes. If the config is valid but the token exchange or a Vertex call fails at run
+time, that step falls back to the labelled demo engine.
+
+**Vercel OIDC, no stored secret (production route).** The server fetches the deployment's
+Vercel OIDC token (`@vercel/oidc` `getVercelOidcToken`), exchanges it at Google STS through
+a workload identity pool, and impersonates the service account
+(`google-auth-library` `ExternalAccountClient`), then hands that auth client to
+`@google/genai` in Vertex mode. Production values:
+
+```
+GOOGLE_CLOUD_PROJECT=gen-lang-client-0170552302
+GOOGLE_CLOUD_LOCATION=global
+GCP_PROJECT_NUMBER=632227411457
+GCP_WORKLOAD_IDENTITY_POOL_ID=vercel
+GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID=vercel-production
+GCP_SERVICE_ACCOUNT_EMAIL=ais-gemini-key-2712b32453044c9@632227411457.iam.gserviceaccount.com
+```
+
+GCP side, done outside this repo: enable the Vertex AI API; create a workload identity
+pool and an OIDC provider whose issuer is the Vercel team issuer URL
+(`https://oidc.vercel.com/<team-slug>`) and whose allowed audience is
+`https://vercel.com/<team-slug>`; map `google.subject` to `assertion.sub`; grant the
+principal `roles/iam.workloadIdentityUser` on the service account (so it can impersonate
+it), and give the service account `roles/aiplatform.user`. Vercel only issues the OIDC
+token on deployments, so locally this route falls back to the demo engine at call time
+unless you run `vercel env pull`.
+
+**Before an API key works on Vertex AI**, two things must be done in GCP, or
+live calls fail and the app shows the labelled demo fallback (an org policy can block the
+first step, which is why the OIDC route exists):
+
+1. Add `aiplatform.googleapis.com` to the API key's restrictions (keep the Gemini API allowed).
+2. Grant the service account bound to the key the Vertex AI User role (`roles/aiplatform.user`)
+   on the project. The Vertex AI API must also be enabled on the project.
+
+Credentials stay server-side; the browser never sees them. Until a live call has been
+checked (for example with `scripts/probe-live-key.mjs`), model availability, location
+support and credit draw are unverified.
 
 **Gemini Live API** (`gemini-3.8-live`): adapter coded, not wired. `src/lib/live.ts`
 holds function declarations and a session config only. There is no WebSocket
@@ -177,7 +239,7 @@ Sample corpus (`src/data/`): `contract-cnt-104.md`, `invoice-inv-4821.md`
 ## Cost
 
 Prototype runs entirely on free tiers in demo mode (no API calls, no cloud
-spend). With a Gemini key, usage is a handful of `gemini-3.5-flash-lite` and `gemini-3.8-flash` calls per
+spend). With Vertex AI configured, usage is a handful of `gemini-3.5-flash-lite` and `gemini-3.8-flash` calls per
 session, within the $100 GCP credits qualitatively. No prices are quoted:
 Gemini Enterprise / Live API per-minute pricing is unverified on official
 pages (see RESEARCH.md §3).

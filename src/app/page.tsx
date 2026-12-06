@@ -447,7 +447,7 @@ export default function Home() {
         Verbatim, built for Build with Google Gemini (Hack2skill), PS-02 Voice-Driven Agentic Workflow Automation.
         Built by Madhav Madupu. Sample data only. A Gemini Live adapter (gemini-3.8-live) is coded in src/lib/live.ts but not wired:
         declarations only, no WebSocket, no /api/live route. Demo voice uses the browser Web Speech API + the Gemini text adapter
-        (gemini-3.5-flash-lite to classify, gemini-3.8-flash to draft) when GEMINI_API_KEY is set, otherwise a transparent on-device demo engine.
+        (gemini-3.5-flash-lite to classify, gemini-3.8-flash to draft) on Vertex AI when it is configured, otherwise a transparent on-device demo engine.
       </div>
     </div>
   );

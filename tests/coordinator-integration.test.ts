@@ -13,17 +13,16 @@ import { labelFor, draftWithGemini } from "../src/lib/gemini";
 import { listEntries } from "../src/lib/ledger";
 import { runFullCycle } from "../src/lib/orchestration";
 
-delete process.env.GEMINI_API_KEY;
 
 describe("labelFor", () => {
   it("gemini-text gives the Gemini label", () => {
-    expect(labelFor("gemini-text")).toBe("Gemini (gemini-3.8-flash)");
+    expect(labelFor("gemini-text")).toBe("Vertex AI Gemini (gemini-3.8-flash)");
   });
   it("demo-mock with a reason says Gemini was unavailable", () => {
     expect(labelFor("demo-mock", "timed out")).toBe("Demo engine, Gemini unavailable, on-device fallback");
   });
-  it("demo-mock without a reason says to set GEMINI_API_KEY", () => {
-    expect(labelFor("demo-mock")).toBe("Demo engine, set GEMINI_API_KEY for live Gemini");
+  it("demo-mock without a reason says to configure Vertex AI", () => {
+    expect(labelFor("demo-mock")).toBe("Demo engine, configure Vertex AI for live Gemini");
   });
 });
 
@@ -48,7 +47,7 @@ describe("coordinator integration", () => {
 
   it("labels the keyless engine honestly", async () => {
     const r = await runFlow("check invoice INV-4821");
-    expect(r.engineLabel).toContain("set GEMINI_API_KEY");
+    expect(r.engineLabel).toContain("configure Vertex AI");
   });
 
   it("an unknown contract is not found: nothing pending (runFullCycle itself handles it gracefully)", async () => {

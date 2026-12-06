@@ -9,11 +9,7 @@ import { describe, it, expect } from "vitest";
 import { classifyIntent } from "../src/lib/gemini";
 import { runFlow, preprocessTranscript } from "../src/lib/flows";
 
-// Force the deterministic demo engine: a GEMINI_API_KEY in the environment
-// would route classifyIntent through live Gemini and make these tests
-// non-deterministic. classifyIntent reads the env at call time, so
-// deleting it here is enough.
-delete process.env.GEMINI_API_KEY;
+// tests/setup.ts clears the Vertex env, so classifyIntent stays on the deterministic demo engine.
 
 type Flow = "audit-check" | "vendor-followup" | "contracting" | "unknown";
 
