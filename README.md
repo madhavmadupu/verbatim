@@ -130,11 +130,25 @@ The app ships with two engines behind one interface (`src/lib/gemini.ts`):
 
 | Engine | When | What it does |
 |---|---|---|
-| `demo-mock` | No `GEMINI_API_KEY` set (default) | Deterministic on-device engine. Intent classification by rules; rate comparison and duplicate detection computed from the documents; drafting from templates. The UI always labels it "Demo engine". |
-| `gemini-text` | `GEMINI_API_KEY` set | Real Google Gemini API (`gemini-3.5-flash-lite` to classify, `gemini-3.8-flash` to draft) for intent classification and drafting, with retrieved context injected. Retrieval, comparison and approval logic are unchanged. |
+| `demo-mock` | Vertex AI not configured, invalid, or failing (default) | Deterministic on-device engine. Intent classification by rules; rate comparison and duplicate detection computed from the documents; drafting from templates. The UI always labels it "Demo engine". |
+| `gemini-text` | Vertex AI configured (see below) | Gemini on Vertex AI via the `@google/genai` SDK (`gemini-3.5-flash-lite` to classify, `gemini-3.8-flash` to draft and for the tool loop), labelled "Vertex AI Gemini (model)", for intent classification and drafting, with retrieved context injected. Retrieval, comparison and approval logic are unchanged. |
 
-Set the key in `.env.local` (see `.env.example`). The key stays server-side;
-the browser never sees it.
+### Vertex AI configuration
+
+Live Gemini runs on Vertex AI, so calls bill to the GCP project (and its credits).
+Set these server-side (`.env.local`, or Vercel environment variables):
+
+| Variable | Required | Format |
+|---|---|---|
+| `GOOGLE_CLOUD_PROJECT` | yes | GCP project ID, e.g. `gen-lang-client-0170552302` |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | yes | Service-account key JSON (must contain `client_email` and `private_key`), pasted as one line, or that JSON base64-encoded |
+| `GOOGLE_CLOUD_LOCATION` | no | Vertex location, default `global` |
+
+The service account needs the Vertex AI User role (`roles/aiplatform.user`) and the
+Vertex AI API enabled on the project. If either required variable is missing or the
+JSON is invalid, the app logs one line and runs the demo engine; it never crashes.
+Credentials stay server-side; the browser never sees them. The old
+`GEMINI_API_KEY` (Gemini Developer API) is no longer read.
 
 **Gemini Live API** (`gemini-3.8-live`): adapter coded, not wired. `src/lib/live.ts`
 holds function declarations and a session config only. There is no WebSocket
@@ -177,7 +191,7 @@ Sample corpus (`src/data/`): `contract-cnt-104.md`, `invoice-inv-4821.md`
 ## Cost
 
 Prototype runs entirely on free tiers in demo mode (no API calls, no cloud
-spend). With a Gemini key, usage is a handful of `gemini-3.5-flash-lite` and `gemini-3.8-flash` calls per
+spend). With Vertex AI configured, usage is a handful of `gemini-3.5-flash-lite` and `gemini-3.8-flash` calls per
 session, within the $100 GCP credits qualitatively. No prices are quoted:
 Gemini Enterprise / Live API per-minute pricing is unverified on official
 pages (see RESEARCH.md §3).

@@ -8,8 +8,6 @@ import { computeAuditFindings, runFlow } from "../src/lib/flows";
 import { getDoc, retrieve } from "../src/lib/corpus";
 import { postEntry } from "../src/lib/ledger";
 
-delete process.env.GEMINI_API_KEY;
-
 const contract = getDoc("CNT-104").text;
 const citations = retrieve("rate card mismatch", ["CNT-104", "INV-4821"], 4);
 

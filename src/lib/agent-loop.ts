@@ -6,7 +6,7 @@
 // Throws when there is no key or Gemini fails or times out; the caller falls
 // back to the fixed chain.
 
-import type { Content, FunctionCallPart, FunctionCallingMode, FunctionDeclaration, Part, SchemaType } from "@google/generative-ai";
+import type { Content, FunctionCall, FunctionCallingConfigMode, FunctionDeclaration, Part } from "@google/genai";
 import { getClient, DRAFT_MODEL } from "./gemini";
 
 export interface Tool {
@@ -31,9 +31,9 @@ const declare = (tools: Record<string, Tool>): FunctionDeclaration[] =>
   Object.entries(tools).map(([name, t]) => ({
     name,
     description: t.description,
-    parameters: {
-      type: "object" as SchemaType,
-      properties: Object.fromEntries(Object.entries(t.params).map(([k, d]) => [k, { type: "string" as SchemaType.STRING, description: d }])),
+    parametersJsonSchema: {
+      type: "object",
+      properties: Object.fromEntries(Object.entries(t.params).map(([k, d]) => [k, { type: "string", description: d }])),
       required: Object.keys(t.params),
     },
   }));
@@ -48,12 +48,11 @@ export async function runToolLoop(
   const gemini = getClient();
   if (!gemini) throw new Error("no Gemini client");
   // No sampling parameters: model defaults only.
-  const model = gemini.getGenerativeModel({
-    model: DRAFT_MODEL,
+  const config = {
     systemInstruction: system,
     tools: [{ functionDeclarations: declare(tools) }],
-    toolConfig: { functionCallingConfig: { mode: "AUTO" as FunctionCallingMode } },
-  });
+    toolConfig: { functionCallingConfig: { mode: "AUTO" as FunctionCallingConfigMode } },
+  };
 
   const ac = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -69,9 +68,9 @@ export async function runToolLoop(
     const order: string[] = [];
     for (let turn = 1; turn <= MAX_TURNS; turn++) {
       const t0 = Date.now();
-      const { response } = await model.generateContent({ contents }, { signal: ac.signal });
+      const response = await gemini.models.generateContent({ model: DRAFT_MODEL, contents, config: { ...config, abortSignal: ac.signal } });
       const content = response.candidates?.[0]?.content;
-      const calls = (content?.parts ?? []).filter((p): p is FunctionCallPart => !!p.functionCall);
+      const calls = (content?.parts ?? []).filter((p): p is Part & { functionCall: FunctionCall } => !!p.functionCall);
       if (!content || calls.length === 0) return { calls: order, turns: turn, capped: false };
       // The model's content goes back unchanged so any thought signature survives.
       contents.push(content);
@@ -82,11 +81,12 @@ export async function runToolLoop(
       for (const { functionCall: c } of calls) {
         if (ac.signal.aborted) throw new Error("Gemini tool loop timed out");
         const args = Object.fromEntries(Object.entries(c.args ?? {}).map(([k, v]) => [k, String(v)]));
-        const tool = tools[c.name];
+        const name = c.name ?? "";
+        const tool = tools[name];
         const t1 = Date.now();
         let out: Record<string, unknown>;
         if (!tool) {
-          out = { status: "error", message: `Unknown tool ${c.name}. Available: ${Object.keys(tools).join(", ")}`, retryable: false };
+          out = { status: "error", message: `Unknown tool ${name}. Available: ${Object.keys(tools).join(", ")}`, retryable: false };
         } else {
           try {
             out = { status: "ok", ...(await tool.run(args) as object) };
@@ -94,9 +94,9 @@ export async function runToolLoop(
             out = { status: "error", message: e instanceof Error ? e.message : String(e), retryable: true };
           }
         }
-        if (tool) order.push(c.name);
-        done.push({ name: c.name, args, status: String(out.status), ms: Date.now() - t1 });
-        parts.push({ functionResponse: { name: c.name, response: out } });
+        if (tool) order.push(name);
+        done.push({ name, args, status: String(out.status), ms: Date.now() - t1 });
+        parts.push({ functionResponse: { name, response: out } });
       }
       contents.push({ role: "user", parts });
       onTurn({

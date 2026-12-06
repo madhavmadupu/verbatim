@@ -1,15 +1,14 @@
 // P0-9 daily cap: the counter logic, and the honest demo fallback once it is reached.
 // The SDK is mocked; the real API is never called.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { setVertexEnv, clearVertexEnv } from "./vertex-env";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const gen = vi.hoisted(() => vi.fn());
-vi.mock("@google/generative-ai", () => ({
-  GoogleGenerativeAI: class {
-    getGenerativeModel() {
-      return { generateContent: gen };
-    }
+vi.mock("@google/genai", () => ({
+  GoogleGenAI: class {
+    models = { generateContent: gen };
   },
 }));
 
@@ -24,7 +23,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  delete process.env.GEMINI_API_KEY;
+  clearVertexEnv();
   delete process.env.GEMINI_DAILY_CAP;
 });
 
@@ -61,7 +60,7 @@ describe("daily cap logic", () => {
 
 describe("cap reached falls back to the labelled demo engine", () => {
   it("classify and draft use the demo engine, label the cap, and never call Gemini", async () => {
-    process.env.GEMINI_API_KEY = "test-key";
+    setVertexEnv();
     process.env.GEMINI_DAILY_CAP = "0";
     const { gem } = await load();
     const c = await gem.classifyIntent("Please verify invoice INV-4821 against contract CNT-104");
@@ -76,19 +75,19 @@ describe("cap reached falls back to the labelled demo engine", () => {
   });
 
   it("steps under the cap still use Gemini, then the next one falls back", async () => {
-    process.env.GEMINI_API_KEY = "test-key";
+    setVertexEnv();
     process.env.GEMINI_DAILY_CAP = "1";
-    gen.mockResolvedValue({ response: { text: () => "drafted by gemini" } });
+    gen.mockResolvedValue({ text: "drafted by gemini" });
     const { gem } = await load();
     expect((await gem.draftWithGemini("log", "ctx", "fb")).engine).toBe("gemini-text");
     expect((await gem.draftWithGemini("log", "ctx", "fb")).engine).toBe("demo-mock");
     expect(gen).toHaveBeenCalledTimes(1);
   });
 
-  it("no key set keeps the original no-key label, not the cap label", async () => {
+  it("no Vertex config keeps the original unconfigured label, not the cap label", async () => {
     const { gem } = await load();
     const d = await gem.draftWithGemini("log", "ctx", "fb");
-    expect(gem.labelFor(d.engine, d.fallbackReason)).toBe("Demo engine, set GEMINI_API_KEY for live Gemini");
+    expect(gem.labelFor(d.engine, d.fallbackReason)).toBe("Demo engine, configure Vertex AI for live Gemini");
   });
 });
 
