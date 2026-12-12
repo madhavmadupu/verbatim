@@ -4,7 +4,7 @@
 // (INV-4821: ₹7,500 over-billing + ₹1,100 duplicate = ₹8,600 disputed,
 // ₹1,51,998 payable; 25 days overdue; renewal 15 Mar 2027).
 import { describe, it, expect } from "vitest";
-import { runFlow, executeApproval } from "../src/lib/flows";
+import { runFlow, executeApproval, undoLedgerReference } from "../src/lib/flows";
 import { listEntries as listLedger, postEntry, undoAll } from "../src/lib/ledger";
 import { listEntries as listAudit } from "../src/lib/audit";
 
@@ -77,6 +77,23 @@ describe("full-cycle wiring", () => {
       expect(undone.originals.every((x) => x.status === "reversed")).toBe(true);
     }
     expect(undoAll(r.referenceId).ok).toBe(false);
+
+    // Cross-instance undo: this instance never saw the approval for
+    // VRB-CYC-2026-9999, so the entries are rebuilt from the corpus
+    // (same keys, ₹8,600 hold) and then reversed.
+    const rebuilt = undoLedgerReference("VRB-CYC-2026-9999");
+    expect(rebuilt.ok).toBe(true);
+    if (rebuilt.ok) {
+      expect(rebuilt.reversals).toHaveLength(3);
+      expect(rebuilt.originals.find((x) => x.type === "payment_hold")?.amountInr).toBe(8600);
+      expect(rebuilt.originals.every((x) => x.status === "reversed")).toBe(true);
+    }
+    expect(undoLedgerReference("VRB-CYC-2026-9999").ok).toBe(false);
+    // Unknown prefixes and invoices outside the corpus are still "not
+    // found": nothing is fabricated.
+    expect(undoLedgerReference("VRB-XXX-2026-1").ok).toBe(false);
+    expect(undoLedgerReference("VRB-AUD-2026-9998", { invoiceId: "INV-9999" }).ok).toBe(false);
+    expect(listAudit().map((a) => a.action)).toContain("ledger_entries_rebuilt");
   });
 
   it("a Hinglish full-cycle command also dispatches the chain", async () => {

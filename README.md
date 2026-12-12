@@ -47,7 +47,11 @@ served by `/api/agent`, with `/api/ledger` rewriting to it): every write carries
 replaying the same write is deduped, never double-posted. A posted entry can
 be **undone** from the confirmation panel ("Undo this ledger entry"): the
 original entry is kept and marked `reversed`, and a new reversal entry is
-posted to the audit trail, nothing is ever silently deleted. Undoing a
+posted to the audit trail, nothing is ever silently deleted. Serverless
+instances each hold their own in-memory ledger, so if an undo lands on an
+instance that never saw the approval, the entries are rebuilt from the
+invoice and contract on file (same idempotency keys, amounts recomputed)
+before being reversed; the rebuild is logged in the audit trail. Undoing a
 full-cycle approval reverses all three of its entries.
 
 ## Known limits: demo state on serverless

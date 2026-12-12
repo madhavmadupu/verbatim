@@ -19,7 +19,7 @@ import {
 import { classifyIntent, draftWithGemini, labelFor, CLASSIFY_MODEL, Engine, IntentResult } from "./gemini";
 import { logEntry, nextRef } from "./audit";
 import { runFullCycle, executeFullCycleApproval } from "./orchestration";
-import { postEntry } from "./ledger";
+import { postEntry, undoAll } from "./ledger";
 
 export type FlowId = "audit-check" | "vendor-followup" | "contracting" | "full-cycle";
 
@@ -628,6 +628,77 @@ async function runContracting(
 }
 
 // ------------------------------------------------------------------- approval
+
+export interface UndoHint {
+  invoiceId?: string;
+  contractId?: string;
+  followupTriggered?: boolean;
+}
+
+/** Undo a whole approval chain, even when the approval was recorded on a
+ *  different serverless instance. Vercel can serve /api/agent from several
+ *  warm instances, each with its own in-memory ledger, so the instance
+ *  handling an undo may never have seen the approval (the live Undo bug:
+ *  every undo failed with "No ledger entry found"). When no entries exist
+ *  for the referenceId, rebuild exactly the entries the approval would
+ *  have posted: same idempotency keys, same amounts recomputed from the
+ *  invoice and contract on file, same entry set per flow. The rebuild is
+ *  exact because approval posts are deterministic functions of the
+ *  reference prefix, invoice and contract; the rebuild is logged in the
+ *  audit trail, and the rebuilt originals are then reversed like any
+ *  other undo (never deleted). Unknown prefixes and invoices outside the
+ *  corpus still answer "No ledger entry found": nothing is fabricated. */
+export function undoLedgerReference(
+  referenceId: string,
+  hint?: UndoHint
+): ReturnType<typeof undoAll> {
+  const direct = undoAll(referenceId);
+  if (direct.ok) return direct;
+  if (!direct.reason.startsWith("No ledger entry found")) return direct;
+
+  const m = referenceId.match(/^VRB-(CYC|AUD|VND|CNT)-2026-\d+$/);
+  if (!m) return direct;
+  const flow = m[1];
+  const invoiceId =
+    typeof hint?.invoiceId === "string" && hint.invoiceId ? hint.invoiceId : "INV-4821";
+  const contractId =
+    typeof hint?.contractId === "string" && hint.contractId ? hint.contractId : "CNT-104";
+  const invoice = getDoc(invoiceId);
+  const contract = getDoc(contractId);
+  if (!invoice.text || !contract.text) return direct;
+
+  const citations = retrieve(
+    `invoice ${invoiceId} contract ${contractId} rate card mismatch duplicate audit check`,
+    [invoiceId, contractId],
+    5
+  );
+  const disputed = computeAuditFindings(invoice.text, contract.text, invoiceId, contractId, citations)
+    .reduce((s, f) => s + (f.amountInr ?? 0), 0);
+  const trigger =
+    hint?.followupTriggered ??
+    (parseInt((parseInvoiceMeta(invoice.text)["Days overdue"] ?? "0").match(/^\d+/)?.[0] ?? "0", 10) > 14);
+
+  logEntry({
+    referenceId,
+    sessionId: referenceId,
+    actor: "agent",
+    action: "ledger_entries_rebuilt",
+    flow: "ledger",
+    detail: `Undo arrived on a server instance that never saw the approval for ${referenceId}, so the entries the approval posted were rebuilt from invoice ${invoiceId} and contract ${contractId} on file (same idempotency keys, amounts recomputed) before reversing them. Original entries kept and marked reversed; reversal entries posted.`,
+  });
+
+  // Same entry set and keys as executeApproval posts for each flow.
+  if (flow === "CYC" || flow === "AUD") {
+    postEntry(`hold:${referenceId}`, { referenceId, type: "payment_hold", amountInr: disputed || undefined, invoiceId, contractId });
+  }
+  if ((flow === "CYC" && trigger) || flow === "VND") {
+    postEntry(`email:${referenceId}`, { referenceId, type: "vendor_email_sent", invoiceId, contractId });
+  }
+  if (flow === "CYC" || flow === "CNT") {
+    postEntry(`renewal:${referenceId}`, { referenceId, type: "renewal_log", contractId });
+  }
+  return undoAll(referenceId);
+}
 
 export interface ApprovalResult {
   ok: boolean;

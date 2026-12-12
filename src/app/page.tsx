@@ -11,7 +11,7 @@ interface AgentResult {
   draft: { kind: string; subject?: string; body: string };
   citations: Citation[]; requiresApproval: boolean; approvalNote: string;
   latencyMs: number; engine: string; engineLabel: string; voiceConfirmation: string;
-  assumedIds?: string[];
+  assumedIds?: string[]; invoiceId?: string; contractId?: string; followupTriggered?: boolean;
 }
 interface AuditEntry {
   referenceId: string; timestamp: string; sessionId: string; actor: string;
@@ -20,7 +20,7 @@ interface AuditEntry {
 }
 interface LedgerRow {
   referenceId: string; type: string; amountInr?: number; status: "posted" | "reversed";
-  reversalOf?: string; timestamp: string;
+  reversalOf?: string; timestamp: string; invoiceId?: string; contractId?: string;
 }
 
 const EXAMPLES = [
@@ -89,10 +89,18 @@ export default function Home() {
     } catch { /* ignore */ }
   }, []);
 
+  // One request at a time on mount: the three loads in parallel can land
+  // on different warm serverless instances, and each instance has its own
+  // in-memory ledger and audit trail.
   useEffect(() => {
-    api("/api/agent").then((r) => r.json()).then((j) => setEngine(j.engine)).catch(() => setEngine("demo"));
-    loadAudit();
-    loadLedger();
+    (async () => {
+      try {
+        const j = await (await api("/api/agent")).json();
+        setEngine(j.engine);
+      } catch { setEngine("demo"); }
+      await loadAudit();
+      await loadLedger();
+    })();
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SR) setSpeechSupported(false);
   }, [loadAudit, loadLedger]);
@@ -204,13 +212,16 @@ export default function Home() {
     }
   }, []);
 
-  const undoRef = useCallback(async (ref: string) => {
+  // The hints let the server rebuild the approval's entries from the
+  // invoice and contract on file if the approval was recorded on another
+  // serverless instance; without them it falls back to the demo defaults.
+  const undoRef = useCallback(async (ref: string, hint?: { invoiceId?: string; contractId?: string; followupTriggered?: boolean }) => {
     setBusy(true);
     try {
       const r = await api("/api/ledger", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "undo", referenceId: ref }),
+        body: JSON.stringify({ action: "undo", referenceId: ref, ...hint }),
       });
       const j = await r.json();
       if (j.ok) {
@@ -357,7 +368,7 @@ export default function Home() {
               {spoken && <div className="more">🔊 Spoken back by voice with the reference ID.</div>}
               {approvedRef && (
                 <div className="row">
-                  <button className="btn" disabled={busy} onClick={() => undoRef(approvedRef)}>↩ Undo this ledger entry</button>
+                  <button className="btn" disabled={busy} onClick={() => undoRef(approvedRef, { invoiceId: result?.invoiceId, contractId: result?.contractId, followupTriggered: result?.followupTriggered })}>↩ Undo this ledger entry</button>
                   <span className="sub">Undo posts a reversal. The original stays on record.</span>
                 </div>
               )}
@@ -371,7 +382,7 @@ export default function Home() {
         <h2>Ledger</h2>
         <p className="sub" style={{ marginBottom: 14 }}>
           Approved actions post here once per idempotency key. Undo reverses every posted entry under that reference and adds a reversal entry; nothing is deleted.
-          State is per server instance on serverless, so it can reset on a cold start.
+          State lives in the server function and can reset on a cold start. If an approval was recorded on another server instance, undo rebuilds its entries from the invoice and contract on file before reversing them.
         </p>
         <div className="row start" style={{ marginBottom: 12 }}>
           <button className="btn" onClick={loadLedger}>↻ Refresh</button>
@@ -392,7 +403,7 @@ export default function Home() {
                     <td>{l.status}</td>
                     <td>
                       {l.status === "posted" && l.type !== "reversal" && (
-                        <button className="btn" disabled={busy} onClick={() => undoRef(l.referenceId)} aria-label={`Undo ${l.referenceId}`}>↩ Undo</button>
+                        <button className="btn" disabled={busy} onClick={() => undoRef(l.referenceId, { invoiceId: l.invoiceId, contractId: l.contractId })} aria-label={`Undo ${l.referenceId}`}>↩ Undo</button>
                       )}
                     </td>
                   </tr>

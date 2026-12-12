@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { runFlow, executeApproval, approvalTokenOk } from "../../../lib/flows";
+import { runFlow, executeApproval, approvalTokenOk, undoLedgerReference } from "../../../lib/flows";
 import { liveProbe } from "../../../lib/gemini";
 import { demoKeyDenied, rateLimited } from "../../../lib/guard";
-import { listEntries as listLedgerEntries, undoAll } from "../../../lib/ledger";
+import { listEntries as listLedgerEntries } from "../../../lib/ledger";
 import { listEntries as listAuditEntries, toCsv as auditToCsv } from "../../../lib/audit";
 
 // Worst case is about 55 s (full-cycle: classify + tool loop + drafts, each with its own timeout), so
@@ -76,16 +76,23 @@ export async function POST(req: NextRequest) {
       );
     }
     if (body.action === "undo") {
-      // Same function that posted the entries (see GET above): undoAll
+      // Same function that posted the entries (see GET above): undoLedgerReference
       // reverses every still-posted entry sharing the referenceId, one
       // entry for a single-flow approval, three for a full-cycle chain.
       // Reversal semantics unchanged: the original is marked reversed and
-      // a NEW reversal entry is posted, never deleted.
+      // a NEW reversal entry is posted, never deleted. If the approval was
+      // recorded on another serverless instance, the entries are rebuilt
+      // from the invoice and contract on file first (see flows.ts).
       if (typeof body.referenceId !== "string" || !body.referenceId.trim()) {
         return fail("referenceId must be a non-empty string", 400);
       }
+      const hint = {
+        invoiceId: typeof body.invoiceId === "string" ? body.invoiceId : undefined,
+        contractId: typeof body.contractId === "string" ? body.contractId : undefined,
+        followupTriggered: typeof body.followupTriggered === "boolean" ? body.followupTriggered : undefined,
+      };
       try {
-        return NextResponse.json(undoAll(body.referenceId));
+        return NextResponse.json(undoLedgerReference(body.referenceId, hint));
       } catch (e) {
         console.error("[api/agent] undo failed:", e);
         return fail(`Undo failed: ${e instanceof Error ? e.message : "unexpected error"}`, 500);
