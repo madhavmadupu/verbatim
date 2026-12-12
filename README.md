@@ -42,7 +42,7 @@ recorded), not access control. Access to the API is covered separately below.
 ## Transactional safety, idempotent ledger + undo
 
 Approved actions are posted to an **idempotent ledger** (`src/lib/ledger.ts`,
-`GET/POST /api/ledger`): every write carries a unique idempotency key
+served by `/api/agent`, with `/api/ledger` rewriting to it): every write carries a unique idempotency key
 (`hold:<referenceId>`, `email:<referenceId>`, `renewal:<referenceId>`), and
 replaying the same write is deduped, never double-posted. A posted entry can
 be **undone** from the confirmation panel ("Undo this ledger entry"): the
@@ -218,8 +218,8 @@ Voice console (Next.js, src/app/page.tsx)
         ├─ Approval    →  Approve / Edit / Reject (human gate)
         ├─ Ledger      →  src/lib/ledger.ts (idempotent writes + undo)
         └─ Audit trail →  src/lib/audit.ts (JSON file locally, memory on serverless)
-  └─ GET /api/audit (?format=csv)
-  └─ GET/POST /api/ledger (list entries; undo by reference ID)
+  └─ GET /api/audit (?format=csv) — rewrite to /api/agent?view=audit
+  └─ GET/POST /api/ledger (list entries; undo by reference ID) — rewrite to /api/agent?view=ledger (POST undo)
 ```
 
 Sample corpus (`src/data/`): `contract-cnt-104.md`, `invoice-inv-4821.md`

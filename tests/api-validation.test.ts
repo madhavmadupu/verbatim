@@ -6,7 +6,7 @@ const flows = vi.hoisted(() => ({ runFlow: vi.fn(), executeApproval: vi.fn(), ap
 vi.mock("../src/lib/flows", () => flows);
 
 import { POST as agentPost } from "../src/app/api/agent/route";
-import { POST as ledgerPost } from "../src/app/api/ledger/route";
+import nextConfig from "../next.config.js";
 
 const post = (body: unknown) =>
   new Request("http://localhost/api/x", { method: "POST", body: JSON.stringify(body) }) as unknown as NextRequest;
@@ -73,9 +73,14 @@ describe("POST /api/agent validation", () => {
   });
 });
 
-describe("POST /api/ledger validation", () => {
-  it("keeps 400 on bad input", async () => {
-    await expectJson(await ledgerPost(post({ action: "undo" })), 400);
-    await expectJson(await ledgerPost(post({ action: "nope", referenceId: "R1" })), 400);
+describe("POST /api/agent undo validation (ledger consolidated into /api/agent)", () => {
+  it("keeps 400 on bad input, and rewrites /api/ledger and /api/audit to the agent function", async () => {
+    await expectJson(await agentPost(post({ action: "undo" })), 400);
+    await expectJson(await agentPost(post({ action: "nope", referenceId: "R1" })), 400);
+    // The rewrite is what makes undo read the same memory approve wrote:
+    // without it /api/ledger is a separate serverless function with an empty ledger.
+    const rules = (await nextConfig.rewrites()).beforeFiles;
+    expect(rules).toContainEqual({ source: "/api/ledger", destination: "/api/agent?view=ledger" });
+    expect(rules).toContainEqual({ source: "/api/audit", destination: "/api/agent?view=audit" });
   });
 });

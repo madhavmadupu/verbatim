@@ -1,9 +1,7 @@
 // P0-4: per-approval tokens, optional demo passphrase, per-IP rate limit. Real flows, route handlers called directly.
 import { describe, it, expect, afterEach } from "vitest";
 import type { NextRequest } from "next/server";
-import { POST as agentPost } from "../src/app/api/agent/route";
-import { GET as auditGet } from "../src/app/api/audit/route";
-import { GET as ledgerGet } from "../src/app/api/ledger/route";
+import { POST as agentPost, GET as agentGet } from "../src/app/api/agent/route";
 
 let n = 0;
 const req = (body?: unknown, headers: Record<string, string> = {}, method = "POST") =>
@@ -11,6 +9,13 @@ const req = (body?: unknown, headers: Record<string, string> = {}, method = "POS
     method,
     headers: { "x-forwarded-for": `10.0.0.${++n}`, ...headers }, // fresh IP per request unless a test pins one
     body: body === undefined ? undefined : JSON.stringify(body),
+  }) as unknown as NextRequest;
+// Ledger/audit reads are served by the agent function (?view=...); the
+// /api/ledger and /api/audit URLs are rewrites to it (next.config.js).
+const viewReq = (view: string, headers: Record<string, string> = {}) =>
+  new Request(`http://localhost/api/agent?view=${view}`, {
+    method: "GET",
+    headers: { "x-forwarded-for": `10.0.0.${++n}`, ...headers },
   }) as unknown as NextRequest;
 const run = async () =>
   (await (await agentPost(req({ transcript: "Verify invoice INV-4821 against contract CNT-104 and flag mismatches" }))).json());
@@ -42,21 +47,21 @@ describe("per-approval tokens", () => {
 
 describe("demo passphrase (VERBATIM_DEMO_KEY)", () => {
   it("is off by default: no header needed on any route", async () => {
-    expect((await auditGet(req(undefined, {}, "GET"))).status).toBe(200);
-    expect((await ledgerGet(req(undefined, {}, "GET"))).status).toBe(200);
+    expect((await agentGet(viewReq("audit"))).status).toBe(200);
+    expect((await agentGet(viewReq("ledger"))).status).toBe(200);
     expect((await agentPost(req({ transcript: "" }))).status).toBe(400); // reaches validation, not 401
   });
 
   it("when set, rejects a missing or wrong header and accepts the right one on every route", async () => {
     process.env.VERBATIM_DEMO_KEY = "open-sesame";
     for (const h of [{}, { "x-verbatim-key": "wrong" }]) {
-      expect((await auditGet(req(undefined, h, "GET"))).status).toBe(401);
-      expect((await ledgerGet(req(undefined, h, "GET"))).status).toBe(401);
+      expect((await agentGet(viewReq("audit", h))).status).toBe(401);
+      expect((await agentGet(viewReq("ledger", h))).status).toBe(401);
       expect((await agentPost(req({ transcript: "x" }, h))).status).toBe(401);
     }
     const ok = { "x-verbatim-key": "open-sesame" };
-    expect((await auditGet(req(undefined, ok, "GET"))).status).toBe(200);
-    expect((await ledgerGet(req(undefined, ok, "GET"))).status).toBe(200);
+    expect((await agentGet(viewReq("audit", ok))).status).toBe(200);
+    expect((await agentGet(viewReq("ledger", ok))).status).toBe(200);
     expect((await agentPost(req({ transcript: "" }, ok))).status).toBe(400);
   });
 });

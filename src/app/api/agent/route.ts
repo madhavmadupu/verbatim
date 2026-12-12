@@ -2,15 +2,40 @@ import { NextRequest, NextResponse } from "next/server";
 import { runFlow, executeApproval, approvalTokenOk } from "../../../lib/flows";
 import { liveProbe } from "../../../lib/gemini";
 import { demoKeyDenied, rateLimited } from "../../../lib/guard";
+import { listEntries as listLedgerEntries, undoAll } from "../../../lib/ledger";
+import { listEntries as listAuditEntries, toCsv as auditToCsv } from "../../../lib/audit";
 
 // Worst case is about 55 s (full-cycle: classify + tool loop + drafts, each with its own timeout), so
 // a slow Gemini call ends in a labelled demo fallback before the platform kills the function.
 // 60 s is the Vercel Hobby ceiling.
 export const maxDuration = 60;
 
+// All ledger and audit state lives in THIS function (see below): approve
+// posts entries here, undo reverses them here, and the ledger/audit reads
+// are served here. /api/ledger and /api/audit are rewrites to this route
+// (next.config.js), not separate functions: on Vercel serverless each
+// route is its own function with its own in-memory state, so serving undo
+// from /api/ledger meant it always read an empty ledger ("No ledger entry
+// found for referenceId ...") after an approval posted in /api/agent.
 export async function GET(req: NextRequest) {
   const denied = demoKeyDenied(req) ?? rateLimited(req);
   if (denied) return denied;
+  const url = new URL(req.url);
+  // After a rewrite req.url may be the original URL (/api/ledger, no
+  // query) or the rewritten one (/api/agent?view=ledger): accept both.
+  const view =
+    url.searchParams.get("view") ??
+    (url.pathname === "/api/ledger" ? "ledger" : url.pathname === "/api/audit" ? "audit" : null);
+  if (view === "ledger") return NextResponse.json({ entries: listLedgerEntries() });
+  if (view === "audit") {
+    if (url.searchParams.get("format") === "csv") {
+      return new NextResponse(auditToCsv(), {
+        headers: { "Content-Type": "text/csv", "Content-Disposition": "attachment; filename=verbatim-audit-trail.csv" },
+      });
+    }
+    return NextResponse.json({ entries: listAuditEntries() });
+  }
+  if (view) return NextResponse.json({ error: `Unknown view: ${view}` }, { status: 400 });
   const probe = await liveProbe();
   return NextResponse.json({
     product: "Verbatim: Spoken. Verified. On record.",
@@ -49,6 +74,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         executeApproval(body.referenceId, body.decision as "approved" | "edited" | "rejected", editedText)
       );
+    }
+    if (body.action === "undo") {
+      // Same function that posted the entries (see GET above): undoAll
+      // reverses every still-posted entry sharing the referenceId, one
+      // entry for a single-flow approval, three for a full-cycle chain.
+      // Reversal semantics unchanged: the original is marked reversed and
+      // a NEW reversal entry is posted, never deleted.
+      if (typeof body.referenceId !== "string" || !body.referenceId.trim()) {
+        return fail("referenceId must be a non-empty string", 400);
+      }
+      try {
+        return NextResponse.json(undoAll(body.referenceId));
+      } catch (e) {
+        console.error("[api/agent] undo failed:", e);
+        return fail(`Undo failed: ${e instanceof Error ? e.message : "unexpected error"}`, 500);
+      }
     }
     if (typeof body.transcript !== "string" || !body.transcript.trim() || body.transcript.trim().length > 2000) {
       return fail("transcript must be a string of 1 to 2000 characters", 400);
